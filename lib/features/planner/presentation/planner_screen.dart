@@ -18,6 +18,8 @@ import 'package:trail_path/core/localization/app_localizations.dart';
 import 'package:trail_path/core/services/service_providers.dart';
 import 'package:trail_path/features/planner/application/route_planner_controller.dart';
 
+import 'package:trail_path/features/planner/presentation/planner_map_toolbar.dart';
+
 class PlannerScreen extends ConsumerStatefulWidget {
   const PlannerScreen({super.key});
 
@@ -1196,41 +1198,40 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
             child: Column(
               children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 13,
-                        vertical: 9,
-                      ),
-                      decoration: BoxDecoration(
-                        color: dark
-                            ? const Color(0xD91A241E)
-                            : const Color(0xEFFFFFFF),
-                        borderRadius: BorderRadius.circular(18),
-                        boxShadow: [
-                          BoxShadow(
-                            blurRadius: 18,
-                            color: Colors.black.withValues(alpha: 0.08),
-                          ),
-                        ],
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.terrain, size: 20),
-                          SizedBox(width: 8),
-                          Text(
-                            'TrailPath',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: -0.4,
-                            ),
-                          ),
-                        ],
-                      ),
+                PlannerMapToolbar(
+                  brand: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 13,
+                      vertical: 9,
                     ),
-                    const Spacer(),
+                    decoration: BoxDecoration(
+                      color: dark
+                          ? const Color(0xD91A241E)
+                          : const Color(0xEFFFFFFF),
+                      borderRadius: BorderRadius.circular(18),
+                      boxShadow: [
+                        BoxShadow(
+                          blurRadius: 18,
+                          color: Colors.black.withValues(alpha: 0.08),
+                        ),
+                      ],
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.terrain, size: 20),
+                        SizedBox(width: 8),
+                        Text(
+                          'TrailPath',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: -0.4,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  actions: [
                     _MapActionButton(
                       icon: Icons.draw_rounded,
                       dark: dark,
@@ -1238,21 +1239,18 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
                       active: _traceMode,
                       onTap: planner.isRouting ? null : _toggleTraceMode,
                     ),
-                    const SizedBox(width: 8),
                     _MapActionButton(
                       icon: Icons.undo_rounded,
                       dark: dark,
                       tooltip: strings.undo,
                       onTap: planner.canUndo ? _undo : null,
                     ),
-                    const SizedBox(width: 8),
                     _MapActionButton(
                       icon: Icons.redo_rounded,
                       dark: dark,
                       tooltip: strings.redo,
                       onTap: planner.canRedo ? _redo : null,
                     ),
-                    const SizedBox(width: 8),
                     _MapActionButton(
                       icon: _locationBusy
                           ? Icons.hourglass_top_rounded

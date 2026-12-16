@@ -166,26 +166,18 @@ class OpenStreetMapRoutingEngine implements RoutingEngine {
       throw const RoutingException('Route geometry is empty.');
     }
 
-    final points = <GeoPoint>[];
-    for (final coordinate in coordinatesJson) {
-      if (coordinate is! List || coordinate.length < 2) {
-        continue;
-      }
-      final longitude = coordinate[0];
-      final latitude = coordinate[1];
-      if (longitude is num && latitude is num) {
-        points.add(
-          GeoPoint(
-            latitude: latitude.toDouble(),
-            longitude: longitude.toDouble(),
-          ),
-        );
-      }
-    }
-
-    if (points.length < 2) {
-      throw const RoutingException('Route geometry could not be decoded.');
-    }
+    // Dropping a malformed vertex would silently connect separate segments.
+    final points = coordinatesJson
+        .map((coordinate) {
+          final point = _decodeCoordinate(coordinate);
+          if (point == null) {
+            throw const RoutingException(
+              'Route geometry could not be decoded.',
+            );
+          }
+          return point;
+        })
+        .toList(growable: false);
 
     final snappedWaypoints = <GeoPoint>[];
     final waypointsJson = payload['waypoints'];
@@ -194,20 +186,11 @@ class OpenStreetMapRoutingEngine implements RoutingEngine {
         if (waypoint is! Map) {
           continue;
         }
-        final location = waypoint['location'];
-        if (location is! List || location.length < 2) {
-          continue;
+        final point = _decodeCoordinate(waypoint['location']);
+        if (point == null) {
+          throw const RoutingException('Waypoint snapping is incomplete.');
         }
-        final longitude = location[0];
-        final latitude = location[1];
-        if (longitude is num && latitude is num) {
-          snappedWaypoints.add(
-            GeoPoint(
-              latitude: latitude.toDouble(),
-              longitude: longitude.toDouble(),
-            ),
-          );
-        }
+        snappedWaypoints.add(point);
       }
     }
 
@@ -228,6 +211,24 @@ class OpenStreetMapRoutingEngine implements RoutingEngine {
       isSnapped: true,
       routingSource: engineId,
       snappedWaypoints: List<GeoPoint>.unmodifiable(snappedWaypoints),
+    );
+  }
+
+  GeoPoint? _decodeCoordinate(Object? coordinate) {
+    if (coordinate is! List || coordinate.length < 2) return null;
+    final longitude = coordinate[0];
+    final latitude = coordinate[1];
+    if (longitude is! num ||
+        latitude is! num ||
+        !longitude.isFinite ||
+        !latitude.isFinite ||
+        longitude.abs() > 180 ||
+        latitude.abs() > 90) {
+      return null;
+    }
+    return GeoPoint(
+      latitude: latitude.toDouble(),
+      longitude: longitude.toDouble(),
     );
   }
 
