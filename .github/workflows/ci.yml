@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      sign_store:
+        description: 'Build a Store-signed AAB (main only)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -82,6 +88,7 @@ jobs:
         run: flutter test
 
       - name: Detect store signing credentials
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sign_store
         id: store-signing
         env:
           KEYSTORE_BASE64: ${{ secrets.TRAILPATH_KEYSTORE_BASE64 }}
@@ -114,7 +121,7 @@ jobs:
           retention-days: 1
 
       - name: Build store-signed AAB
-        if: steps.store-signing.outputs.available == 'true'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sign_store && steps.store-signing.outputs.available == 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.TRAILPATH_KEYSTORE_BASE64 }}
           TRAILPATH_STORE_PASSWORD: ${{ secrets.TRAILPATH_STORE_PASSWORD }}
@@ -131,7 +138,7 @@ jobs:
           jarsigner -verify build/app/outputs/bundle/release/app-release.aab
 
       - name: Upload store-signed AAB
-        if: steps.store-signing.outputs.available == 'true'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sign_store && steps.store-signing.outputs.available == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: TrailPath-v${{ steps.app-version.outputs.app_version }}-store-aab
