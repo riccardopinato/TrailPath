@@ -8,6 +8,29 @@ import 'package:trail_path/infrastructure/routing/openstreetmap_routing_engine.d
 
 void main() {
   test(
+    'rejects malformed geometry instead of bridging the missing segment',
+    () async {
+      final payload = jsonDecode(jsonEncode(_successPayload())) as Map;
+      final route = (payload['routes'] as List).single as Map;
+      (route['geometry'] as Map)['coordinates'] = [
+        [11.0, 45.0],
+        [null, 45.005],
+        [11.01, 45.01],
+      ];
+      final engine = OpenStreetMapRoutingEngine(
+        client: MockClient(
+          (_) async => http.Response(jsonEncode(payload), 200),
+        ),
+      );
+      addTearDown(engine.dispose);
+      await expectLater(
+        engine.calculate(_request()),
+        throwsA(isA<RoutingException>()),
+      );
+    },
+  );
+
+  test(
     'retries transient server errors and then returns snapped route',
     () async {
       var requests = 0;
