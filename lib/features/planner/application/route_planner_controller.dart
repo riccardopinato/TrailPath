@@ -643,20 +643,23 @@ class RoutePlannerController extends Notifier<RoutePlannerState> {
         ...replacementLegs,
         ...previousLegs.skip(oldLegStart + oldLegRemoveCount),
       ];
-      _legGeometries = [
-        for (final leg in mergedLegs) List<GeoPoint>.unmodifiable(leg),
-      ];
-
-      if (_legGeometries.length != snappedPoints.length - 1) {
+      // Reusing a cached leg is valid only when both sides agree on the
+      // shared route vertex. A provider may snap a partial request differently.
+      // Never bridge a disconnected seam with an invented direct segment.
+      if (mergedLegs.length != snappedPoints.length - 1 ||
+          !_legsAreConnected(mergedLegs)) {
         _legGeometries = const [];
         state = state.copyWith(
-          points: List<GeoPoint>.unmodifiable(snappedPoints),
+          points: List<GeoPoint>.unmodifiable(nextPoints),
           isRouting: true,
           editHandles: const [],
         );
         await _refreshRoute();
         return;
       }
+      _legGeometries = [
+        for (final leg in mergedLegs) List<GeoPoint>.unmodifiable(leg),
+      ];
 
       final geometry = _mergeLegs(_legGeometries);
       final distance = calculateRouteDistanceMeters(geometry);
@@ -824,6 +827,20 @@ class RoutePlannerController extends Notifier<RoutePlannerState> {
       for (final leg in legs)
         if (leg.length >= 2) pointAlongPolyline(leg),
     ]);
+  }
+
+  bool _legsAreConnected(List<List<GeoPoint>> legs) {
+    if (legs.isEmpty || legs.any((leg) => leg.length < 2)) {
+      return false;
+    }
+    for (var index = 1; index < legs.length; index++) {
+      final distance = haversineMeters(legs[index - 1].last, legs[index].first);
+      // Same 2 m seam tolerance as chunked OSM routing.
+      if (!distance.isFinite || distance > 2) {
+        return false;
+      }
+    }
+    return true;
   }
 
   List<GeoPoint> _mergeLegs(List<List<GeoPoint>> legs) {
