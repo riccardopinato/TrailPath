@@ -175,6 +175,52 @@ void main() {
       ),
     );
   });
+
+  test('joins valid overlapping chunks without fake geometry', () async {
+    final engine = _chunkEngine(_nextChunkPayload());
+    addTearDown(engine.dispose);
+    final plan = await engine.calculate(_chunkRequest());
+
+    expect(plan.isSnapped, isTrue);
+    expect(plan.geometry.map((point) => point.longitude), [
+      11.0,
+      11.005,
+      11.01,
+      11.015,
+      11.02,
+    ]);
+    expect(plan.snappedWaypoints, hasLength(3));
+    expect(plan.distanceMeters, 2500);
+    expect(plan.estimatedDuration, const Duration(seconds: 1800));
+  });
+
+  test('rejects disconnected geometry even with a shared snap', () async {
+    final engine = _chunkEngine(
+      _nextChunkPayload(geometryStart: const [11.012, 45.012]),
+    );
+    addTearDown(engine.dispose);
+    await expectLater(
+      engine.calculate(_chunkRequest()),
+      throwsA(
+        isA<RoutingException>().having(
+          (error) => error.message,
+          'message',
+          contains('disconnected geometry'),
+        ),
+      ),
+    );
+  });
+
+  test('rejects a conflicting snap at otherwise continuous seam', () async {
+    final engine = _chunkEngine(
+      _nextChunkPayload(snappedStart: const [11.012, 45.012]),
+    );
+    addTearDown(engine.dispose);
+    await expectLater(
+      engine.calculate(_chunkRequest()),
+      throwsA(isA<RoutingException>()),
+    );
+  });
 }
 
 RouteRequest _request() {
@@ -209,6 +255,55 @@ Map<String, dynamic> _successPayload() {
       },
       {
         'location': [11.01, 45.01],
+      },
+    ],
+  };
+}
+
+RouteRequest _chunkRequest() => const RouteRequest(
+  points: [
+    GeoPoint(latitude: 45.0, longitude: 11.0),
+    GeoPoint(latitude: 45.01, longitude: 11.01),
+    GeoPoint(latitude: 45.02, longitude: 11.02),
+  ],
+  profile: RouteProfile.hiking,
+);
+
+OpenStreetMapRoutingEngine _chunkEngine(Map<String, dynamic> secondPayload) {
+  var requests = 0;
+  return OpenStreetMapRoutingEngine(
+    client: MockClient((_) async {
+      final payload = requests++ == 0 ? _successPayload() : secondPayload;
+      return http.Response(jsonEncode(payload), 200);
+    }),
+    maxWaypointsPerRequest: 2,
+    maxRetries: 0,
+  );
+}
+
+Map<String, dynamic> _nextChunkPayload({
+  List<double> geometryStart = const [11.01, 45.01],
+  List<double> snappedStart = const [11.01, 45.01],
+}) {
+  return {
+    'code': 'Ok',
+    'routes': [
+      {
+        'distance': 1250.0,
+        'duration': 900.0,
+        'geometry': {
+          'coordinates': [
+            geometryStart,
+            [11.015, 45.015],
+            [11.02, 45.02],
+          ],
+        },
+      },
+    ],
+    'waypoints': [
+      {'location': snappedStart},
+      {
+        'location': [11.02, 45.02],
       },
     ],
   };
