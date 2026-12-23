@@ -834,10 +834,7 @@ class RoutePlannerController extends Notifier<RoutePlannerState> {
       return false;
     }
     for (var index = 1; index < legs.length; index++) {
-      final distance = haversineMeters(
-        legs[index - 1].last,
-        legs[index].first,
-      );
+      final distance = haversineMeters(legs[index - 1].last, legs[index].first);
       // Same 2 m seam tolerance as chunked OSM routing.
       if (!distance.isFinite || distance > 2) {
         return false;
