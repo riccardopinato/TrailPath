@@ -103,19 +103,32 @@ class OpenStreetMapRoutingEngine implements RoutingEngine {
         continue;
       }
 
-      if (plan.geometry.isNotEmpty) {
-        final seamDistance = geometry.isEmpty
-            ? double.infinity
-            : haversineMeters(geometry.last, plan.geometry.first);
-        geometry.addAll(
-          seamDistance <= 2 ? plan.geometry.skip(1) : plan.geometry,
+      // Adjacent requests overlap by one input waypoint. Do not invent a
+      // straight segment if the provider snapped either side differently.
+      if (geometry.isEmpty ||
+          plan.geometry.isEmpty ||
+          snappedWaypoints.isEmpty ||
+          plan.snappedWaypoints.isEmpty) {
+        throw const RoutingException(
+          'Chunked routing returned incomplete geometry.',
         );
       }
-      snappedWaypoints.addAll(
-        plan.snappedWaypoints.isEmpty
-            ? const <GeoPoint>[]
-            : plan.snappedWaypoints.skip(1),
+      final seamDistance = haversineMeters(geometry.last, plan.geometry.first);
+      final snapDistance = haversineMeters(
+        snappedWaypoints.last,
+        plan.snappedWaypoints.first,
       );
+      // Reuse the existing 2 m seam deduplication tolerance.
+      if (!seamDistance.isFinite ||
+          !snapDistance.isFinite ||
+          seamDistance > 2 ||
+          snapDistance > 2) {
+        throw const RoutingException(
+          'Chunked routing returned disconnected geometry.',
+        );
+      }
+      geometry.addAll(plan.geometry.skip(1));
+      snappedWaypoints.addAll(plan.snappedWaypoints.skip(1));
     }
 
     if (geometry.length < 2 ||
