@@ -186,6 +186,75 @@ void main() {
     expect(container.read(routePlannerProvider).canSave, isTrue);
   });
 
+  for (final resnapStart in [true, false]) {
+    test('disconnected partial reroute falls back to one full route '
+        '(resnapStart=$resnapStart)', () async {
+      final engine = _RecordingSnappedRoutingEngine();
+      final container = containerWith(engine);
+      addTearDown(container.dispose);
+
+      const a = GeoPoint(latitude: 45.00, longitude: 11.00);
+      const b = GeoPoint(latitude: 45.01, longitude: 11.01);
+      const c = GeoPoint(latitude: 45.02, longitude: 11.02);
+      const d = GeoPoint(latitude: 45.03, longitude: 11.03);
+      const aMoved = GeoPoint(latitude: 45.001, longitude: 11.00);
+      final controller = container.read(routePlannerProvider.notifier);
+      controller
+        ..addPoint(a)
+        ..addPoint(b)
+        ..addPoint(c);
+      await _flushAsync();
+      expect(container.read(routePlannerProvider).canSave, isTrue);
+      engine.requests.clear();
+      engine.resnapFirstNextRequest = resnapStart;
+      engine.resnapLastNextRequest = !resnapStart;
+
+      if (resnapStart) {
+        controller.addPoint(d);
+      } else {
+        controller.movePoint(0, aMoved);
+      }
+      await _flushAsync();
+
+      expect(engine.requests, hasLength(2));
+      expect(engine.requests.first.points, resnapStart ? [c, d] : [aMoved, b]);
+      final expected = resnapStart ? [a, b, c, d] : [aMoved, b, c];
+      expect(engine.requests.last.points, expected);
+      final state = container.read(routePlannerProvider);
+      expect(state.points, expected);
+      expect(state.geometry, containsAllInOrder(expected));
+      expect(state.isSnapped, isTrue);
+      expect(state.canSave, isTrue);
+      expect(state.hasRoutingError, isFalse);
+    });
+  }
+
+  test('failed fallback after broken seam blocks saving', () async {
+    final engine = _RecordingSnappedRoutingEngine();
+    final container = containerWith(engine);
+    addTearDown(container.dispose);
+    final controller = container.read(routePlannerProvider.notifier);
+    controller
+      ..addPoint(const GeoPoint(latitude: 45, longitude: 11))
+      ..addPoint(const GeoPoint(latitude: 45.01, longitude: 11.01));
+    await _flushAsync();
+    expect(container.read(routePlannerProvider).canSave, isTrue);
+    engine.requests.clear();
+    engine.resnapFirstNextRequest = true;
+    engine.failAfterResnap = true;
+
+    controller.addPoint(const GeoPoint(latitude: 45.02, longitude: 11.02));
+    await _flushAsync();
+
+    expect(engine.requests.map((request) => request.points.length), [2, 3]);
+    final state = container.read(routePlannerProvider);
+    expect(state.hasRoutingError, isTrue);
+    expect(state.canSave, isFalse);
+    expect(state.isSnapped, isFalse);
+    expect(state.geometry, isEmpty);
+    expect(state.distanceMeters, 0);
+  });
+
   test('inserting a point near the route reroutes only one old leg', () async {
     final engine = _RecordingSnappedRoutingEngine();
     final container = containerWith(engine);
@@ -388,6 +457,10 @@ Future<void> _flushAsync() async {
 
 class _RecordingSnappedRoutingEngine implements RoutingEngine {
   final List<RouteRequest> requests = [];
+  bool resnapFirstNextRequest = false;
+  bool resnapLastNextRequest = false;
+  bool failAfterResnap = false;
+  bool _failNextRequest = false;
 
   @override
   String get engineId => 'recording-snap';
@@ -395,14 +468,28 @@ class _RecordingSnappedRoutingEngine implements RoutingEngine {
   @override
   Future<RoutePlan> calculate(RouteRequest request) async {
     requests.add(request);
+    if (_failNextRequest) {
+      _failNextRequest = false;
+      throw const RoutingException('network unavailable');
+    }
+    final points = [...request.points];
+    if (resnapFirstNextRequest || resnapLastNextRequest) {
+      final index = resnapFirstNextRequest ? 0 : points.length - 1;
+      points[index] = points[index].copyWith(
+        latitude: points[index].latitude + 0.001,
+      );
+      resnapFirstNextRequest = false;
+      resnapLastNextRequest = false;
+      _failNextRequest = failAfterResnap;
+    }
     final geometry = <GeoPoint>[];
-    for (var index = 0; index < request.points.length; index++) {
-      final current = request.points[index];
+    for (var index = 0; index < points.length; index++) {
+      final current = points[index];
       if (index == 0) {
         geometry.add(current);
         continue;
       }
-      final previous = request.points[index - 1];
+      final previous = points[index - 1];
       geometry
         ..add(
           GeoPoint(
@@ -423,7 +510,7 @@ class _RecordingSnappedRoutingEngine implements RoutingEngine {
       profile: request.profile,
       isSnapped: true,
       routingSource: engineId,
-      snappedWaypoints: List<GeoPoint>.unmodifiable(request.points),
+      snappedWaypoints: List<GeoPoint>.unmodifiable(points),
     );
   }
 }
