@@ -67,6 +67,7 @@ class RecordingController extends Notifier<RecordingState> {
   int _lastPersistedPointCount = 0;
   TrackRecorderStatus? _lastPersistedStatus;
   bool _recoveryChecked = false;
+  bool _starting = false;
   late TrackRecorder _recorder;
   late AppDatabase _database;
 
@@ -88,7 +89,7 @@ class RecordingController extends Notifier<RecordingState> {
   }
 
   Future<void> checkRecovery() async {
-    if (_recoveryChecked || state.isActive) {
+    if (_recoveryChecked || state.isActive || _starting) {
       return;
     }
     _recoveryChecked = true;
@@ -151,16 +152,19 @@ class RecordingController extends Notifier<RecordingState> {
   }
 
   Future<void> start() async {
-    if (state.isActive) {
+    if (state.isActive || state.isCheckingRecovery || _starting) {
       return;
     }
 
-    final profile = state.profile;
-    final permissions = ref.read(runtimePermissionProvider);
-    final batteryModeFuture = ref.read(batteryModeProvider.future);
+    // The recorder is still idle while permissions, battery settings and the
+    // draft are prepared. Claim this transition before the first async gap.
+    _starting = true;
     String? activityId;
 
     try {
+      final profile = state.profile;
+      final permissions = ref.read(runtimePermissionProvider);
+      final batteryModeFuture = ref.read(batteryModeProvider.future);
       // Ask for runtime access before creating a recoverable database draft.
       // This prevents an empty "recovered activity" if Android kills the
       // process while a permission dialog is open.
@@ -205,6 +209,8 @@ class RecordingController extends Notifier<RecordingState> {
       if (ref.mounted) {
         state = state.copyWith(clearActivityId: true, error: error.toString());
       }
+    } finally {
+      _starting = false;
     }
   }
 
