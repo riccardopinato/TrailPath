@@ -9,6 +9,7 @@ import 'package:trail_path/core/domain/models.dart';
 import 'package:trail_path/core/services/service_contracts.dart';
 import 'package:trail_path/core/services/service_providers.dart';
 import 'package:trail_path/features/recording/application/recording_controller.dart';
+import 'package:trail_path/infrastructure/permissions/runtime_permission_service.dart';
 
 void main() {
   test('recording creates autosaved draft and completes activity', () async {
@@ -63,6 +64,74 @@ void main() {
     expect(completed, hasLength(1));
     expect(completed.first.name, 'Morning trail');
     expect(completed.first.movingSeconds, 120);
+  });
+
+  test('overlapping start creates only one recoverable activity', () async {
+    final database = AppDatabase.memory();
+    final recorder = _FakeTrackRecorder();
+    final permissions = _DeferredPermissions();
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(database),
+        trackRecorderProvider.overrideWithValue(recorder),
+        runtimePermissionProvider.overrideWithValue(permissions),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await recorder.dispose();
+      await database.close();
+    });
+
+    final controller = container.read(recordingControllerProvider.notifier);
+    final first = controller.start();
+    await permissions.entered.future;
+    try {
+      await controller.start();
+    } finally {
+      permissions.release.complete();
+    }
+    await first;
+
+    final drafts = await database.select(database.activities).get();
+    expect(permissions.calls, 1);
+    expect(drafts, hasLength(1));
+    expect(
+      drafts.single.id,
+      container.read(recordingControllerProvider).activityId,
+    );
+    await controller.discard();
+    expect(await database.latestRecoverableActivity(), isNull);
+  });
+
+  test('a failed start releases the single-flight guard', () async {
+    final database = AppDatabase.memory();
+    final recorder = _FakeTrackRecorder();
+    final permissions = _DeferredPermissions();
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(database),
+        trackRecorderProvider.overrideWithValue(recorder),
+        runtimePermissionProvider.overrideWithValue(permissions),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await recorder.dispose();
+      await database.close();
+    });
+
+    final controller = container.read(recordingControllerProvider.notifier);
+    final first = controller.start();
+    await permissions.entered.future;
+    permissions.release.completeError(StateError('permission failure'));
+    await first;
+    expect(await database.latestRecoverableActivity(), isNull);
+    expect(container.read(recordingControllerProvider).error, isNotNull);
+
+    await controller.start();
+    expect(permissions.calls, 2);
+    expect(await database.latestRecoverableActivity(), isNotNull);
   });
 
   test('recording draft is restored paused after restart', () async {
@@ -141,6 +210,21 @@ void main() {
       TrackRecorderStatus.idle,
     );
   });
+}
+
+class _DeferredPermissions extends RuntimePermissionService {
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  int calls = 0;
+
+  @override
+  Future<void> prepareRecording() async {
+    calls++;
+    if (calls == 1) {
+      entered.complete();
+      await release.future;
+    }
+  }
 }
 
 class _FakeTrackRecorder implements TrackRecorder {

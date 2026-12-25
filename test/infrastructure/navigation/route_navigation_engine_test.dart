@@ -7,6 +7,30 @@ import 'package:trail_path/core/services/service_contracts.dart';
 import 'package:trail_path/infrastructure/navigation/route_navigation_engine.dart';
 
 void main() {
+  test('stop during initial reset never creates a GPS stream', () async {
+    final location = _FakeLocationEngine();
+    final engine = RouteNavigationEngine(locationEngine: location);
+    addTearDown(engine.dispose);
+
+    const route = RoutePlan(
+      geometry: [
+        GeoPoint(latitude: 45.0, longitude: 11.0),
+        GeoPoint(latitude: 45.0, longitude: 11.01),
+      ],
+      distanceMeters: 786,
+      ascentMeters: 0,
+      descentMeters: 0,
+      estimatedDuration: Duration(minutes: 10),
+      profile: RouteProfile.hiking,
+    );
+
+    final starting = engine.start(route);
+    await engine.stop();
+    await starting;
+
+    expect(location.watchCalls, 0);
+  });
+
   test('navigation emits off-route and back-on-route transitions', () async {
     final location = _FakeLocationEngine();
     final engine = RouteNavigationEngine(
