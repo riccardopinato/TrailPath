@@ -9,9 +9,50 @@ import 'package:trail_path/core/domain/battery_policy.dart';
 import 'package:trail_path/core/domain/models.dart';
 import 'package:trail_path/core/services/service_contracts.dart';
 import 'package:trail_path/core/services/service_providers.dart';
+import 'package:trail_path/features/navigation/application/active_navigation_controller.dart';
 import 'package:trail_path/features/navigation/presentation/navigation_screen.dart';
 
 void main() {
+  test(
+    'closing navigation during voice setup never starts background GPS',
+    () async {
+      final database = AppDatabase.memory();
+      final engine = _FakeNavigationEngine();
+      final feedback = _DeferredNavigationFeedback();
+      final container = ProviderContainer(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(database),
+          navigationEngineProvider.overrideWithValue(engine),
+          navigationFeedbackProvider.overrideWithValue(feedback),
+        ],
+      );
+      addTearDown(() async {
+        container.dispose();
+        await engine.dispose();
+        await database.close();
+      });
+      final controller = container.read(activeNavigationProvider.notifier);
+      const route = RoutePlan(
+        geometry: [
+          GeoPoint(latitude: 45.0, longitude: 11.0),
+          GeoPoint(latitude: 45.01, longitude: 11.01),
+        ],
+        distanceMeters: 1500,
+        ascentMeters: 40,
+        descentMeters: 20,
+        estimatedDuration: Duration(minutes: 20),
+        profile: RouteProfile.hiking,
+      );
+      final starting = controller.start(route, 'en');
+      await feedback.entered.future;
+      final stopping = controller.stop();
+      feedback.release.complete();
+      await Future.wait([starting, stopping]);
+      expect(engine.started, isFalse);
+      expect(container.read(activeNavigationProvider).isActive, isFalse);
+    },
+  );
+
   testWidgets('navigation starts after localization dependencies are ready', (
     tester,
   ) async {
@@ -111,4 +152,15 @@ class _SilentNavigationFeedback implements NavigationFeedback {
 
   @override
   Future<void> stop() async {}
+}
+
+class _DeferredNavigationFeedback extends _SilentNavigationFeedback {
+  final entered = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> configure(String languageCode) async {
+    entered.complete();
+    await release.future;
+  }
 }
