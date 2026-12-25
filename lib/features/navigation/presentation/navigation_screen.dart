@@ -64,7 +64,11 @@ class _NavigationScreenState extends ConsumerState<NavigationScreen> {
     final languageCode = Localizations.localeOf(context).languageCode;
     final controller = ref.read(activeNavigationProvider.notifier);
     _navigationController = controller;
-    Future<void>.microtask(() => controller.start(widget.route, languageCode));
+    Future<void>.microtask(() async {
+      if (mounted) {
+        await controller.start(widget.route, languageCode);
+      }
+    });
   }
 
   @override

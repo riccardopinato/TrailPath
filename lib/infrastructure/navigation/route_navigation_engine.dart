@@ -49,11 +49,11 @@ class RouteNavigationEngine implements NavigationEngine {
       );
     }
 
+    final session = _session + 1;
     await stop();
-    if (_disposed) {
+    if (!_isCurrent(session)) {
       return;
     }
-    final session = ++_session;
     _route = route;
     _isOffRoute = false;
     _arrived = false;
@@ -228,17 +228,18 @@ class RouteNavigationEngine implements NavigationEngine {
 
   @override
   Future<void> stop() async {
-    _session++;
+    final session = ++_session;
     final subscription = _subscription;
     _subscription = null;
-    await subscription?.cancel();
-
-    if (!_disposed && _route != null && !_controller.isClosed) {
-      _controller.add(const NavigationEvent(type: NavigationEventType.stopped));
-    }
+    final hadRoute = _route != null;
     _route = null;
     _isOffRoute = false;
     _arrived = false;
+    await subscription?.cancel();
+
+    if (_isCurrent(session) && hadRoute && !_controller.isClosed) {
+      _controller.add(const NavigationEvent(type: NavigationEventType.stopped));
+    }
   }
 
   @override
