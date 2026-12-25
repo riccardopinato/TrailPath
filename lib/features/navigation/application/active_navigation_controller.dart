@@ -45,6 +45,22 @@ class ActiveNavigationController extends Notifier<ActiveNavigationState> {
   StreamSubscription<NavigationEvent>? _subscription;
   NavigationEngine? _engine;
   NavigationFeedback? _feedback;
+  int _request = 0;
+  Future<void> _feedbackChain = Future<void>.value();
+
+  bool _isCurrent(int request) => ref.mounted && request == _request;
+
+  Future<void> _queueFeedback(Future<void> Function() action) {
+    final next = _feedbackChain.then((_) async {
+      try {
+        await action();
+      } on Object {
+        // Voice feedback is optional, including configuration and shutdown.
+      }
+    });
+    _feedbackChain = next;
+    return next;
+  }
 
   @override
   ActiveNavigationState build() {
@@ -56,6 +72,7 @@ class ActiveNavigationController extends Notifier<ActiveNavigationState> {
       });
     });
     ref.onDispose(() {
+      _request++;
       final subscription = _subscription;
       _subscription = null;
       unawaited(subscription?.cancel() ?? Future<void>.value());
@@ -67,7 +84,7 @@ class ActiveNavigationController extends Notifier<ActiveNavigationState> {
 
       final feedback = _feedback;
       if (feedback != null) {
-        unawaited(feedback.stop());
+        unawaited(_queueFeedback(feedback.stop));
       }
     });
     return const ActiveNavigationState();
@@ -86,8 +103,9 @@ class ActiveNavigationController extends Notifier<ActiveNavigationState> {
   }
 
   Future<void> start(RoutePlan route, String languageCode) async {
+    final request = ++_request;
     await _subscription?.cancel();
-    if (!ref.mounted) {
+    if (!_isCurrent(request)) {
       return;
     }
     state = ActiveNavigationState(route: route);
@@ -95,15 +113,14 @@ class ActiveNavigationController extends Notifier<ActiveNavigationState> {
     try {
       final feedback = ref.read(navigationFeedbackProvider);
       _feedback = feedback;
-      try {
-        await feedback.configure(languageCode);
-      } on Object {
-        // Voice feedback is optional. Navigation must continue if TTS is
-        // unavailable or the device has no matching voice installed.
-      }
+      await _queueFeedback(() async {
+        if (_isCurrent(request)) {
+          await feedback.configure(languageCode);
+        }
+      });
       final voice = _voiceMessages(languageCode);
 
-      if (!ref.mounted) {
+      if (!_isCurrent(request)) {
         return;
       }
 
@@ -111,7 +128,7 @@ class ActiveNavigationController extends Notifier<ActiveNavigationState> {
       _engine = engine;
       _subscription = engine.events.listen(
         (event) {
-          if (!ref.mounted) {
+          if (!_isCurrent(request)) {
             return;
           }
           state = state.copyWith(
@@ -122,13 +139,33 @@ class ActiveNavigationController extends Notifier<ActiveNavigationState> {
 
           switch (event.type) {
             case NavigationEventType.offRoute:
-              unawaited(_safeAlert(feedback));
-              unawaited(_safeSpeak(feedback, voice.offRoute));
+              unawaited(
+                _queueFeedback(() async {
+                  if (!_isCurrent(request)) return;
+                  await _safeAlert(feedback);
+                  if (_isCurrent(request)) {
+                    await _safeSpeak(feedback, voice.offRoute);
+                  }
+                }),
+              );
             case NavigationEventType.backOnRoute:
-              unawaited(_safeSpeak(feedback, voice.backOnRoute));
+              unawaited(
+                _queueFeedback(() async {
+                  if (_isCurrent(request)) {
+                    await _safeSpeak(feedback, voice.backOnRoute);
+                  }
+                }),
+              );
             case NavigationEventType.arrived:
-              unawaited(_safeAlert(feedback));
-              unawaited(_safeSpeak(feedback, voice.arrived));
+              unawaited(
+                _queueFeedback(() async {
+                  if (!_isCurrent(request)) return;
+                  await _safeAlert(feedback);
+                  if (_isCurrent(request)) {
+                    await _safeSpeak(feedback, voice.arrived);
+                  }
+                }),
+              );
             case NavigationEventType.started:
             case NavigationEventType.instruction:
             case NavigationEventType.stopped:
@@ -136,7 +173,7 @@ class ActiveNavigationController extends Notifier<ActiveNavigationState> {
           }
         },
         onError: (Object error, StackTrace stackTrace) {
-          if (!ref.mounted) {
+          if (!_isCurrent(request)) {
             return;
           }
           state = state.copyWith(error: error.toString());
@@ -144,42 +181,44 @@ class ActiveNavigationController extends Notifier<ActiveNavigationState> {
       );
 
       final batteryMode = await ref.read(batteryModeProvider.future);
-      if (!ref.mounted) {
+      if (!_isCurrent(request)) {
         return;
       }
       await engine.start(route, mode: batteryMode);
-      if (!ref.mounted) {
+      if (!_isCurrent(request)) {
         return;
       }
       state = state.copyWith(isActive: true, clearError: true);
     } on Object catch (error) {
-      if (ref.mounted) {
+      if (_isCurrent(request)) {
         state = state.copyWith(isActive: false, error: error.toString());
       }
     }
   }
 
   Future<void> stop() async {
+    final request = ++_request;
     final engine = _engine;
     final feedback = _feedback;
     final subscription = _subscription;
     _subscription = null;
 
-    if (engine != null) {
-      await engine.stop();
-    }
-    if (feedback != null) {
-      try {
-        await feedback.stop();
-      } on Object {
-        // TTS shutdown failures must not keep navigation state active.
+    // Enqueue voice cleanup before a replacement configures the same
+    // feedback provider; GPS stop itself is never delayed by voice cleanup.
+    final feedbackStop = feedback == null
+        ? Future<void>.value()
+        : _queueFeedback(feedback.stop);
+    try {
+      if (engine != null) {
+        await engine.stop();
+      }
+    } finally {
+      await subscription?.cancel();
+      if (_isCurrent(request)) {
+        state = state.copyWith(isActive: false);
       }
     }
-    await subscription?.cancel();
-
-    if (ref.mounted) {
-      state = state.copyWith(isActive: false);
-    }
+    await feedbackStop;
   }
 }
 
