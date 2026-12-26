@@ -100,33 +100,46 @@ class _PreviewScreenState extends ConsumerState<_PreviewScreen> {
       return;
     }
 
-    final displayGeometry = simplifyPolylineForDisplay(
-      planner.geometry,
-      toleranceMeters: 1.5,
-      maxPoints: 2200,
-    );
-    final routeGeometry = displayGeometry
-        .map((point) => LatLng(point.latitude, point.longitude))
-        .toList(growable: false);
+    final routeGeometries =
+        plannerDisplayPolylineChunks(
+              planner.geometry,
+              protectedPoints: planner.points,
+              toleranceMeters: 1.5,
+              maxPoints: 2200,
+            )
+            .map(
+              (chunk) => chunk
+                  .map((point) => LatLng(point.latitude, point.longitude))
+                  .toList(growable: false),
+            )
+            .toList(growable: false);
 
-    final routeOptions = routeGeometry.length >= 2
-        ? <LineOptions>[
-            LineOptions(
-              geometry: routeGeometry,
-              lineColor: _routeSelected ? '#1976D2' : '#FFFFFF',
-              lineWidth: _routeSelected ? 10 : 8,
-              lineOpacity: _routeSelected ? 0.82 : 0.92,
-              lineJoin: 'round',
-            ),
-            LineOptions(
-              geometry: routeGeometry,
-              lineColor: '#2E7D32',
-              lineWidth: 5,
-              lineOpacity: 0.98,
-              lineJoin: 'round',
-            ),
-          ]
-        : const <LineOptions>[];
+    final routeOptions = <LineOptions>[
+      // All casings first, then all route strokes, so a chunk seam does not
+      // place a casing over the preceding route stroke.
+      for (final geometry in routeGeometries)
+        LineOptions(
+          geometry: geometry,
+          lineColor: _routeSelected ? '#1976D2' : '#FFFFFF',
+          lineWidth: _routeSelected ? 10 : 8,
+          lineOpacity: _routeSelected ? 0.82 : 0.92,
+          lineJoin: 'round',
+        ),
+      for (final geometry in routeGeometries)
+        LineOptions(
+          geometry: geometry,
+          lineColor: '#2E7D32',
+          lineWidth: 5,
+          lineOpacity: 0.98,
+          lineJoin: 'round',
+        ),
+    ];
+    final routeData = <Map<String, dynamic>>[
+      for (final _ in routeGeometries)
+        const <String, dynamic>{'kind': 'route', 'role': 'casing'},
+      for (final _ in routeGeometries)
+        const <String, dynamic>{'kind': 'route', 'role': 'route'},
+    ];
 
     final routeLinesCurrent =
         _routeLines.length == routeOptions.length &&
@@ -144,10 +157,7 @@ class _PreviewScreenState extends ConsumerState<_PreviewScreen> {
       }
       _routeLines = routeOptions.isEmpty
           ? const []
-          : await map.addLines(routeOptions, const [
-              <String, dynamic>{'kind': 'route', 'role': 'casing'},
-              <String, dynamic>{'kind': 'route', 'role': 'route'},
-            ]);
+          : await map.addLines(routeOptions, routeData);
     }
 
     final waypointOptions = <CircleOptions>[
