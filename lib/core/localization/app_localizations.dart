@@ -166,6 +166,17 @@ class AppLocalizations {
   String get battery => _value('battery');
   String get systemBatterySaver => _value('systemBatterySaver');
   String get gpsPermission => _value('gpsPermission');
+  String get safetyGranted => _value('safetyGranted');
+  String get safetyDenied => _value('safetyDenied');
+  String get safetyPermanentlyDenied => _value('safetyPermanentlyDenied');
+  String get safetyRestricted => _value('safetyRestricted');
+  String get safetyUnknown => _value('safetyUnknown');
+  String get safetyUnsupported => _value('safetyUnsupported');
+  String get safetyNotifications => _value('safetyNotifications');
+  String get safetyForegroundHint => _value('safetyForegroundHint');
+  String get safetyAppSettings => _value('safetyAppSettings');
+  String get safetyLocationSettings => _value('safetyLocationSettings');
+  String get safetySettingsUnavailable => _value('safetySettingsUnavailable');
   String get locationServices => _value('locationServices');
   String get offlineMap => _value('offlineMap');
   String get sharePosition => _value('sharePosition');
@@ -190,6 +201,17 @@ class AppLocalizations {
 
   static const Map<String, Map<String, String>> _values = {
     'it': {
+      'safetyGranted': 'Consentito',
+      'safetyDenied': 'Negato',
+      'safetyPermanentlyDenied': 'Negato permanentemente',
+      'safetyRestricted': 'Limitato',
+      'safetyUnknown': 'Non verificato',
+      'safetyUnsupported': 'Non supportato',
+      'safetyNotifications': 'Notifiche',
+      'safetyForegroundHint': 'Questi controlli descrivono le impostazioni, non garantiscono la registrazione in background. Verifica le restrizioni batteria del dispositivo e prova il GPS prima di partire.',
+      'safetyAppSettings': 'Impostazioni app',
+      'safetyLocationSettings': 'Impostazioni posizione',
+      'safetySettingsUnavailable': 'Impostazioni non disponibili',
       'onboardingTitle': 'Prima di partire',
       'onboardingIntro': 'TrailPath ti aiuta a pianificare, registrare e seguire percorsi outdoor anche quando la rete manca.',
       'onboardingPlanTitle': 'Pianifica su sentieri e strade',
@@ -356,6 +378,17 @@ class AppLocalizations {
       'gpsEvery': 'Aggiornamento GPS ogni',
     },
     'en': {
+      'safetyGranted': 'Granted',
+      'safetyDenied': 'Denied',
+      'safetyPermanentlyDenied': 'Permanently denied',
+      'safetyRestricted': 'Restricted',
+      'safetyUnknown': 'Not verified',
+      'safetyUnsupported': 'Unsupported',
+      'safetyNotifications': 'Notifications',
+      'safetyForegroundHint': 'These checks describe settings, not guaranteed background recording. Check device battery restrictions and test GPS before departure.',
+      'safetyAppSettings': 'App settings',
+      'safetyLocationSettings': 'Location settings',
+      'safetySettingsUnavailable': 'Settings unavailable',
       'onboardingTitle': 'Before you head out',
       'onboardingIntro': 'TrailPath helps you plan, record and follow outdoor routes, including when connectivity disappears.',
       'onboardingPlanTitle': 'Plan on paths and roads',
@@ -522,6 +555,17 @@ class AppLocalizations {
       'gpsEvery': 'GPS update every',
     },
     'es': {
+      'safetyGranted': 'Permitido',
+      'safetyDenied': 'Denegado',
+      'safetyPermanentlyDenied': 'Denegado permanentemente',
+      'safetyRestricted': 'Restringido',
+      'safetyUnknown': 'No verificado',
+      'safetyUnsupported': 'No compatible',
+      'safetyNotifications': 'Notificaciones',
+      'safetyForegroundHint': 'Estas comprobaciones describen los ajustes, no garantizan la grabación en segundo plano. Revisa las restricciones de batería y prueba el GPS antes de salir.',
+      'safetyAppSettings': 'Ajustes de la aplicación',
+      'safetyLocationSettings': 'Ajustes de ubicación',
+      'safetySettingsUnavailable': 'Ajustes no disponibles',
       'onboardingTitle': 'Antes de salir',
       'onboardingIntro': 'TrailPath te ayuda a planificar, registrar y seguir rutas outdoor incluso cuando no hay conexión.',
       'onboardingPlanTitle': 'Planifica por caminos y carreteras',
@@ -690,6 +734,17 @@ class AppLocalizations {
       'gpsEvery': 'Actualización GPS cada',
     },
     'fr': {
+      'safetyGranted': 'Autorisé',
+      'safetyDenied': 'Refusé',
+      'safetyPermanentlyDenied': 'Refusé définitivement',
+      'safetyRestricted': 'Restreint',
+      'safetyUnknown': 'Non vérifié',
+      'safetyUnsupported': 'Non pris en charge',
+      'safetyNotifications': 'Notifications',
+      'safetyForegroundHint': 'Ces contrôles décrivent les réglages, sans garantir l’enregistrement en arrière-plan. Vérifiez les restrictions de batterie et testez le GPS avant de partir.',
+      'safetyAppSettings': 'Réglages de l’application',
+      'safetyLocationSettings': 'Réglages de localisation',
+      'safetySettingsUnavailable': 'Réglages indisponibles',
       'onboardingTitle': 'Avant de partir',
       'onboardingIntro': 'TrailPath vous aide à planifier, enregistrer et suivre des parcours outdoor, même sans connexion.',
       'onboardingPlanTitle': 'Planifiez sur chemins et routes',
@@ -859,6 +914,17 @@ class AppLocalizations {
       'gpsEvery': 'Mise à jour GPS toutes les',
     },
     'pt': {
+      'safetyGranted': 'Permitido',
+      'safetyDenied': 'Negado',
+      'safetyPermanentlyDenied': 'Negado permanentemente',
+      'safetyRestricted': 'Restrito',
+      'safetyUnknown': 'Não verificado',
+      'safetyUnsupported': 'Não suportado',
+      'safetyNotifications': 'Notificações',
+      'safetyForegroundHint': 'Estas verificações descrevem as definições, sem garantir a gravação em segundo plano. Verifique as restrições de bateria e teste o GPS antes de sair.',
+      'safetyAppSettings': 'Definições da aplicação',
+      'safetyLocationSettings': 'Definições de localização',
+      'safetySettingsUnavailable': 'Definições indisponíveis',
       'onboardingTitle': 'Antes de sair',
       'onboardingIntro': 'O TrailPath ajuda a planear, gravar e seguir percursos outdoor, mesmo quando não há ligação à rede.',
       'onboardingPlanTitle': 'Planeie em trilhos e estradas',

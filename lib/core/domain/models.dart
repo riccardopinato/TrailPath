@@ -265,6 +265,15 @@ class PlaceSearchResult {
   final GeoPoint point;
 }
 
+enum PermissionHealth {
+  granted,
+  denied,
+  permanentlyDenied,
+  restricted,
+  unknown,
+  unsupported,
+}
+
 class SafetySnapshot {
   const SafetySnapshot({
     required this.batteryPercent,
@@ -272,13 +281,17 @@ class SafetySnapshot {
     required this.locationServiceEnabled,
     required this.isOfflineMapAvailable,
     this.isPowerSaveMode = false,
+    this.locationPermission = PermissionHealth.unknown,
+    this.notificationPermission = PermissionHealth.unknown,
   });
 
   final int batteryPercent;
   final bool hasLocationPermission;
-  final bool locationServiceEnabled;
-  final bool isOfflineMapAvailable;
-  final bool isPowerSaveMode;
+  final bool? locationServiceEnabled;
+  final bool? isOfflineMapAvailable;
+  final bool? isPowerSaveMode;
+  final PermissionHealth locationPermission;
+  final PermissionHealth notificationPermission;
 }
 
 class RoutingException implements Exception {

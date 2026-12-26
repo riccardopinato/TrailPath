@@ -25,10 +25,16 @@ jobs:
     timeout-minutes: 35
     outputs:
       app_version: ${{ steps.app-version.outputs.app_version }}
+      source_sha: ${{ steps.source.outputs.sha }}
+      lock_sha256: ${{ steps.dependency-lock.outputs.sha256 }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+
+      - name: Record checkout identity
+        id: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Install Java 21
         uses: actions/setup-java@v5
@@ -70,6 +76,23 @@ jobs:
       - name: Resolve dependencies
         run: flutter pub get
 
+      - name: Freeze resolved Flutter dependency closure
+        id: dependency-lock
+        run: |
+          set -euo pipefail
+          test -s pubspec.lock
+          mkdir -p build/ci-dependency-lock
+          cp pubspec.lock build/ci-dependency-lock/
+          echo "sha256=$(sha256sum pubspec.lock | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload resolved dependency lock (metadata only)
+        uses: actions/upload-artifact@v6
+        with:
+          name: TrailPath-dependency-lock-${{ github.sha }}
+          path: build/ci-dependency-lock/pubspec.lock
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Audit dependency freshness
         run: |
           echo "Dependency freshness audit (informational):"
@@ -104,21 +127,32 @@ jobs:
           fi
 
       - name: Build ARM64 optimized release
-        run: flutter build apk --release --target-platform android-arm64 --split-per-abi
-
-      - name: Build x86_64 optimized release runtime gate
-        run: flutter build apk --release --target-platform android-x64 --split-per-abi
+        run: flutter build apk --release --target-platform android-arm64 --split-per-abi --no-pub
 
       - name: Build release AAB structure gate
-        run: flutter build appbundle --release
+        run: flutter build appbundle --release --no-pub
 
-      - name: Upload CI-only AAB structure artifact
+      - name: Record CI-only structure evidence (not Store signed)
+        env:
+          EXPECTED_LOCK_SHA256: ${{ steps.dependency-lock.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          echo "$EXPECTED_LOCK_SHA256  pubspec.lock" | sha256sum --check -
+          mkdir -p build/ci-receipt
+          test -s build/app/outputs/bundle/release/app-release.aab
+          test -s build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          sha256sum build/app/outputs/bundle/release/app-release.aab build/app/outputs/flutter-apk/app-arm64-v8a-release.apk > build/ci-receipt/SHA256SUMS.txt
+          stat -c '%s %n' build/app/outputs/bundle/release/app-release.aab build/app/outputs/flutter-apk/app-arm64-v8a-release.apk > build/ci-receipt/SIZES.txt
+          git rev-parse HEAD > build/ci-receipt/SOURCE_SHA.txt
+          sha256sum pubspec.lock > build/ci-receipt/DEPENDENCY_LOCK_SHA256.txt
+
+      - name: Upload CI-only structure evidence (metadata only)
         uses: actions/upload-artifact@v6
         with:
-          name: TrailPath-v${{ steps.app-version.outputs.app_version }}-ci-aab
-          path: build/app/outputs/bundle/release/app-release.aab
+          name: TrailPath-v${{ steps.app-version.outputs.app_version }}-ci-structure-evidence
+          path: build/ci-receipt/*.txt
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
       - name: Build store-signed AAB
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sign_store && steps.store-signing.outputs.available == 'true'
@@ -203,43 +237,86 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload ARM64 release APK
-        uses: actions/upload-artifact@v6
-        with:
-          name: TrailPath-v${{ steps.app-version.outputs.app_version }}-arm64-release
-          path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Upload x86_64 release runtime APK
-        uses: actions/upload-artifact@v6
-        with:
-          name: TrailPath-v${{ steps.app-version.outputs.app_version }}-ci-x86_64
-          path: build/app/outputs/flutter-apk/app-x86_64-release.apk
-          if-no-files-found: error
-          retention-days: 1
-
   applab-android:
     name: AppLab Android E2E Gate
     needs: validate-and-build
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout TrailPath
         uses: actions/checkout@v6
 
-      - name: Setup Java
+      - name: Verify identical source identity
+        env:
+          EXPECTED_SOURCE: ${{ needs.validate-and-build.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
+
+      - name: Install Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Gradle 9.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.1.0"
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.5"
+          channel: stable
+          cache: true
+
+      - name: Download resolved dependency lock (metadata only)
+        uses: actions/download-artifact@v6
+        with:
+          name: TrailPath-dependency-lock-${{ github.sha }}
+          path: runtime-dependency-lock
+
+      - name: Verify identical dependency closure
+        env:
+          EXPECTED_LOCK_SHA256: ${{ needs.validate-and-build.outputs.lock_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_LOCK_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          echo "$EXPECTED_LOCK_SHA256  runtime-dependency-lock/pubspec.lock" | sha256sum --check -
+          cp runtime-dependency-lock/pubspec.lock pubspec.lock
+          flutter pub get --enforce-lockfile
+          echo "$EXPECTED_LOCK_SHA256  pubspec.lock" | sha256sum --check -
+
+      - name: Build x86_64 optimized release in disposable runtime job
+        env:
+          EXPECTED_LOCK_SHA256: ${{ needs.validate-and-build.outputs.lock_sha256 }}
+        run: |
+          set -euo pipefail
+          dart run build_runner build --delete-conflicting-outputs
+          flutter build apk --release --target-platform android-x64 --split-per-abi --no-pub
+          echo "$EXPECTED_LOCK_SHA256  pubspec.lock" | sha256sum --check -
+          mkdir -p apk runtime-receipt
+          cp build/app/outputs/flutter-apk/app-x86_64-release.apk apk/
+          test -s apk/app-x86_64-release.apk
+          sha256sum apk/app-x86_64-release.apk > runtime-receipt/SHA256SUMS.txt
+          git rev-parse HEAD > runtime-receipt/SOURCE_SHA.txt
+          sha256sum pubspec.lock > runtime-receipt/DEPENDENCY_LOCK_SHA256.txt
+
+      - name: Upload runtime identity evidence (metadata only)
+        uses: actions/upload-artifact@v6
+        with:
+          name: TrailPath-x86-runtime-evidence-${{ github.sha }}
+          path: runtime-receipt/*.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Setup Java for AppLab
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
-
-      - name: Download x86_64 release APK
-        uses: actions/download-artifact@v6
-        with:
-          name: TrailPath-v${{ needs.validate-and-build.outputs.app_version }}-ci-x86_64
-          path: apk
 
       - name: Checkout AppLab
         uses: actions/checkout@v6
@@ -268,12 +345,15 @@ jobs:
           profile: pixel_7_pro
           disable-animations: true
           script: |
+            cd "$GITHUB_WORKSPACE"
+            sha256sum --check runtime-receipt/SHA256SUMS.txt
             adb install -r apk/app-x86_64-release.apk
             adb shell pm grant com.riccardopinato.trail_path android.permission.ACCESS_FINE_LOCATION || true
             adb shell pm grant com.riccardopinato.trail_path android.permission.ACCESS_COARSE_LOCATION || true
             adb shell pm grant com.riccardopinato.trail_path android.permission.POST_NOTIFICATIONS || true
             adb emu geo fix 11.7500 45.2320 100 || true
 
+            sha256sum --check runtime-receipt/SHA256SUMS.txt
             RUN_MAESTRO=true MAESTRO_FLOW="$GITHUB_WORKSPACE/.maestro/applab-e2e.yaml" REPORT_DIR="$GITHUB_WORKSPACE/applab-report" .applab/scripts/verify_apk.sh "$GITHUB_WORKSPACE/apk/app-x86_64-release.apk" "com.riccardopinato.trail_path"
 
             # Reuse the persisted E2E route/offline region for a focused
