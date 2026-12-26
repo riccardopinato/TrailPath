@@ -30,8 +30,21 @@ void main() {
         final later = find.byTooltip(strings.moveWaypointLater);
         expect(earlier, findsOneWidget);
         expect(later, findsOneWidget);
-        expect(tester.widget<IconButton>(earlier).onPressed, isNull);
-        await tester.tap(later);
+        final earlierButton = find.byWidgetPredicate(
+          (widget) =>
+              widget is IconButton &&
+              widget.tooltip == strings.moveWaypointEarlier,
+        );
+        final laterButton = find.byWidgetPredicate(
+          (widget) =>
+              widget is IconButton &&
+              widget.tooltip == strings.moveWaypointLater,
+        );
+        expect(earlierButton, findsOneWidget);
+        expect(laterButton, findsOneWidget);
+        expect(tester.widget<IconButton>(earlierButton).onPressed, isNull);
+        expect(tester.widget<IconButton>(laterButton).onPressed, isNotNull);
+        await tester.tap(laterButton);
         expect(moves, 1);
         expect(tester.takeException(), isNull);
       },
