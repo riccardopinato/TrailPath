@@ -62,5 +62,6 @@ final safetyServiceProvider = Provider<SafetyService>(
   (ref) => DeviceSafetyService(
     locationEngine: ref.watch(locationEngineProvider),
     offlineMapManager: ref.watch(offlineMapManagerProvider),
+    permissions: ref.watch(runtimePermissionProvider),
   ),
 );
