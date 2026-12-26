@@ -90,6 +90,8 @@ class AppLocalizations {
   String get routePressTooFar => _value('routePressTooFar');
   String get waypointSelected => _value('waypointSelected');
   String get removeWaypoint => _value('removeWaypoint');
+  String get moveWaypointEarlier => _value('moveWaypointEarlier');
+  String get moveWaypointLater => _value('moveWaypointLater');
   String get elevationProfile => _value('elevationProfile');
   String get elevation => _value('elevation');
   String get descent => _value('descent');
@@ -306,6 +308,8 @@ class AppLocalizations {
       'routePressTooFar': 'Tieni premuto più vicino alla linea del percorso.',
       'waypointSelected': 'Punto selezionato',
       'removeWaypoint': 'Rimuovi',
+      'moveWaypointEarlier': 'Sposta tappa prima',
+      'moveWaypointLater': 'Sposta tappa dopo',
       'elevationProfile': 'Profilo altimetrico',
       'elevation': 'Quota',
       'descent': 'Discesa',
@@ -495,6 +499,8 @@ class AppLocalizations {
       'routePressTooFar': 'Long-press closer to the route line.',
       'waypointSelected': 'Selected point',
       'removeWaypoint': 'Remove',
+      'moveWaypointEarlier': 'Move waypoint earlier',
+      'moveWaypointLater': 'Move waypoint later',
       'elevationProfile': 'Elevation profile',
       'elevation': 'Elevation',
       'descent': 'Descent',
@@ -682,6 +688,8 @@ class AppLocalizations {
       'routePressTooFar': 'Mantén pulsado más cerca de la línea del recorrido.',
       'waypointSelected': 'Punto seleccionado',
       'removeWaypoint': 'Quitar',
+      'moveWaypointEarlier': 'Mover punto antes',
+      'moveWaypointLater': 'Mover punto después',
       'elevationProfile': 'Perfil de elevación',
       'elevation': 'Altitud',
       'descent': 'Descenso',
@@ -871,6 +879,8 @@ class AppLocalizations {
           'Effectuez un appui long plus près de la ligne du parcours.',
       'waypointSelected': 'Point sélectionné',
       'removeWaypoint': 'Retirer',
+      'moveWaypointEarlier': 'Déplacer le point avant',
+      'moveWaypointLater': 'Déplacer le point après',
       'elevationProfile': 'Profil altimétrique',
       'elevation': 'Altitude',
       'descent': 'Descente',
@@ -1060,6 +1070,8 @@ class AppLocalizations {
       'routePressTooFar': 'Mantenha premido mais perto da linha do percurso.',
       'waypointSelected': 'Ponto selecionado',
       'removeWaypoint': 'Remover',
+      'moveWaypointEarlier': 'Mover ponto para antes',
+      'moveWaypointLater': 'Mover ponto para depois',
       'elevationProfile': 'Perfil de elevação',
       'elevation': 'Altitude',
       'descent': 'Descida',

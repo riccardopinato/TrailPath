@@ -8,8 +8,10 @@ import 'package:trail_path/core/config/map_config.dart';
 import 'package:trail_path/core/domain/collection_sampling.dart';
 import 'package:trail_path/core/domain/geo_math.dart';
 import 'package:trail_path/core/domain/models.dart';
+import 'package:trail_path/core/localization/app_localizations.dart';
 import 'package:trail_path/core/services/planner_service_providers.dart';
 import 'package:trail_path/features/planner/application/route_planner_controller.dart';
+import 'package:trail_path/features/planner/presentation/waypoint_reorder_actions.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -430,6 +432,29 @@ class _PreviewScreenState extends ConsumerState<_PreviewScreen> {
     ref.read(routePlannerProvider.notifier).removePoint(index);
   }
 
+  void _reorderSelectedWaypoint(int offset) {
+    final index = _selectedWaypointIndex;
+    if (index == null || _draggingFeature || _traceMode) {
+      return;
+    }
+    if (ref
+        .read(routePlannerProvider.notifier)
+        .reorderWaypoint(index, offset)) {
+      setState(() => _selectedWaypointIndex = index + offset);
+      _scheduleMapSync(ref.read(routePlannerProvider));
+    }
+  }
+
+  void _undo() {
+    setState(() => _selectedWaypointIndex = null);
+    ref.read(routePlannerProvider.notifier).undo();
+  }
+
+  void _redo() {
+    setState(() => _selectedWaypointIndex = null);
+    ref.read(routePlannerProvider.notifier).redo();
+  }
+
   Future<void> _searchPlaces() async {
     final query = _searchController.text.trim();
     if (query.length < 2 || _searchBusy) {
@@ -670,11 +695,25 @@ class _PreviewScreenState extends ConsumerState<_PreviewScreen> {
       onAddSearchWaypoint: _addSearchResultAsWaypoint,
       onToggleTrace: _toggleTraceMode,
       onProfileChanged: controller.setProfile,
-      onUndo: planner.canUndo ? controller.undo : null,
-      onRedo: planner.canRedo ? controller.redo : null,
+      onUndo: planner.canUndo ? _undo : null,
+      onRedo: planner.canRedo ? _redo : null,
       onRemoveWaypoint: _selectedWaypointIndex == null
           ? null
           : _removeSelectedWaypoint,
+      onMoveEarlier:
+          !_draggingFeature &&
+              !_traceMode &&
+              _selectedWaypointIndex != null &&
+              planner.canReorderWaypoint(_selectedWaypointIndex!, -1)
+          ? () => _reorderSelectedWaypoint(-1)
+          : null,
+      onMoveLater:
+          !_draggingFeature &&
+              !_traceMode &&
+              _selectedWaypointIndex != null &&
+              planner.canReorderWaypoint(_selectedWaypointIndex!, 1)
+          ? () => _reorderSelectedWaypoint(1)
+          : null,
       onClear: planner.points.isEmpty
           ? null
           : () {
@@ -827,6 +866,8 @@ class _PlannerPanel extends StatelessWidget {
     required this.onUndo,
     required this.onRedo,
     required this.onRemoveWaypoint,
+    required this.onMoveEarlier,
+    required this.onMoveLater,
     required this.onClear,
   });
 
@@ -848,6 +889,8 @@ class _PlannerPanel extends StatelessWidget {
   final VoidCallback? onUndo;
   final VoidCallback? onRedo;
   final VoidCallback? onRemoveWaypoint;
+  final VoidCallback? onMoveEarlier;
+  final VoidCallback? onMoveLater;
   final VoidCallback? onClear;
 
   @override
@@ -1021,6 +1064,11 @@ class _PlannerPanel extends StatelessWidget {
               onPressed: onRemoveWaypoint,
               icon: const Icon(Icons.delete_outline_rounded),
               label: Text('Rimuovi waypoint ${selectedWaypointIndex! + 1}'),
+            ),
+            WaypointReorderActions(
+              strings: const AppLocalizations(Locale('it')),
+              onMoveEarlier: onMoveEarlier,
+              onMoveLater: onMoveLater,
             ),
           ],
           const SizedBox(height: 12),

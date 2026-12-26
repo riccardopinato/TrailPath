@@ -130,6 +130,8 @@ void main() {
     expect(state.ascentMeters, 30);
     expect(state.descentMeters, 10);
 
+    expect(controller.reorderWaypoint(0, 1), isFalse);
+    expect(container.read(routePlannerProvider), same(state));
     final exported = controller.exportGpx('Exported trail');
     expect(exported.name, 'Exported trail');
     expect(exported.points, hasLength(3));
@@ -155,6 +157,72 @@ void main() {
     expect(state.isSnapped, isFalse);
     expect(state.canSave, isFalse);
     expect(state.routingSource, 'unavailable');
+  });
+
+  test('reordering intermediate waypoints reroutes all legs and supports undo/redo', () async {
+    final engine = _RecordingSnappedRoutingEngine();
+    final container = containerWith(engine);
+    addTearDown(container.dispose);
+    final controller = container.read(routePlannerProvider.notifier);
+    const a = GeoPoint(latitude: 45.00, longitude: 11.00);
+    const b = GeoPoint(latitude: 45.01, longitude: 11.03);
+    const c = GeoPoint(latitude: 45.02, longitude: 11.01);
+    const d = GeoPoint(latitude: 45.03, longitude: 11.03);
+    controller
+      ..addPoint(a)
+      ..addPoint(b)
+      ..addPoint(c)
+      ..addPoint(d);
+    await _flushAsync();
+    final before = container.read(routePlannerProvider);
+    engine.requests.clear();
+    for (final (index, offset) in [
+      (0, 1),
+      (3, -1),
+      (1, -1),
+      (2, 1),
+      (1, 0),
+      (1, 2),
+      (-1, 1),
+    ]) {
+      expect(controller.reorderWaypoint(index, offset), isFalse);
+    }
+    expect(container.read(routePlannerProvider), same(before));
+    expect(engine.requests, isEmpty);
+    expect(controller.reorderWaypoint(1, 1), isTrue);
+    final pending = container.read(routePlannerProvider);
+    expect(pending.points, [a, c, b, d]);
+    expect(pending.isRouting, isTrue);
+    expect(pending.canSave, isFalse);
+    expect(controller.reorderWaypoint(2, -1), isFalse);
+    await _flushAsync();
+    expect(engine.requests.single.points, [a, c, b, d]);
+    final reordered = container.read(routePlannerProvider);
+    expect(reordered.geometry, containsAllInOrder([a, c, b, d]));
+    expect(reordered.distanceMeters, isNot(before.distanceMeters));
+    expect(
+      reordered.estimatedDuration,
+      Duration(seconds: reordered.distanceMeters.round()),
+    );
+    expect(reordered.canSave, isTrue);
+    controller.undo();
+    await _flushAsync();
+    expect(container.read(routePlannerProvider).points, [a, b, c, d]);
+    controller.redo();
+    await _flushAsync();
+    expect(container.read(routePlannerProvider).points, [a, c, b, d]);
+    engine._failNextRequest = true;
+    expect(controller.reorderWaypoint(2, -1), isTrue);
+    await _flushAsync();
+    final failed = container.read(routePlannerProvider);
+    expect(failed.hasRoutingError, isTrue);
+    expect(failed.geometry, isEmpty);
+    expect(failed.estimatedDuration, Duration.zero);
+    expect(failed.canSave, isFalse);
+    controller.undo();
+    await _flushAsync();
+    expect(container.read(routePlannerProvider).points, [a, c, b, d]);
+    expect(container.read(routePlannerProvider).canSave, isTrue);
   });
 
   test('moving a waypoint reroutes only its neighboring span', () async {
