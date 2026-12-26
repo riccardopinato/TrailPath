@@ -16,14 +16,47 @@ class OutdoorScreen extends ConsumerStatefulWidget {
   ConsumerState<OutdoorScreen> createState() => _OutdoorScreenState();
 }
 
-class _OutdoorScreenState extends ConsumerState<OutdoorScreen> {
+class _OutdoorScreenState extends ConsumerState<OutdoorScreen>
+    with WidgetsBindingObserver {
   late Future<SafetySnapshot> _safetyFuture;
   bool _locationActionBusy = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _safetyFuture = ref.read(safetyServiceProvider).inspect();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      final future = ref.read(safetyServiceProvider).inspect();
+      setState(() => _safetyFuture = future);
+    }
+  }
+
+  Future<void> _openSafetySettings(bool location) async {
+    final strings = AppLocalizations.of(context);
+    try {
+      final opened = location
+          ? await ref.read(locationEngineProvider).openLocationSettings()
+          : await ref.read(runtimePermissionProvider).openSettings();
+      if (opened) return;
+    } on Object {
+      // Settings may be unavailable on this platform.
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(strings.safetySettingsUnavailable)),
+      );
+    }
   }
 
   Future<void> _refreshSafety() async {
@@ -234,6 +267,8 @@ class _OutdoorScreenState extends ConsumerState<OutdoorScreen> {
                   loading: snapshot.connectionState != ConnectionState.done,
                   error: snapshot.error,
                   onRefresh: _refreshSafety,
+                  onAppSettings: () => _openSafetySettings(false),
+                  onLocationSettings: () => _openSafetySettings(true),
                 );
               },
             ),
@@ -400,6 +435,8 @@ class _SafetyCard extends StatelessWidget {
     required this.loading,
     required this.error,
     required this.onRefresh,
+    required this.onAppSettings,
+    required this.onLocationSettings,
   });
 
   final AppLocalizations strings;
@@ -407,6 +444,25 @@ class _SafetyCard extends StatelessWidget {
   final bool loading;
   final Object? error;
   final VoidCallback onRefresh;
+  final VoidCallback onAppSettings;
+  final VoidCallback onLocationSettings;
+
+  bool? _permissionOk(PermissionHealth value) => switch (value) {
+    PermissionHealth.granted => true,
+    PermissionHealth.denied ||
+    PermissionHealth.permanentlyDenied ||
+    PermissionHealth.restricted => false,
+    PermissionHealth.unknown || PermissionHealth.unsupported => null,
+  };
+
+  String _permissionLabel(PermissionHealth value) => switch (value) {
+    PermissionHealth.granted => strings.safetyGranted,
+    PermissionHealth.denied => strings.safetyDenied,
+    PermissionHealth.permanentlyDenied => strings.safetyPermanentlyDenied,
+    PermissionHealth.restricted => strings.safetyRestricted,
+    PermissionHealth.unknown => strings.safetyUnknown,
+    PermissionHealth.unsupported => strings.safetyUnsupported,
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -434,38 +490,78 @@ class _SafetyCard extends StatelessWidget {
             )
           : data == null
           ? const SizedBox.shrink()
-          : Wrap(
-              spacing: 8,
-              runSpacing: 8,
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _StatusChip(
-                  icon: Icons.battery_5_bar_rounded,
-                  label: data.batteryPercent < 0
-                      ? '${strings.battery}: --'
-                      : '${strings.battery}: '
-                            '${data.batteryPercent}%',
-                  ok: data.batteryPercent < 0 || data.batteryPercent >= 20,
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    _StatusChip(
+                      icon: Icons.battery_5_bar_rounded,
+                      label: data.batteryPercent < 0
+                          ? '${strings.battery}: ${strings.safetyUnknown}'
+                          : '${strings.battery}: ${data.batteryPercent}%',
+                      ok: data.batteryPercent < 0
+                          ? null
+                          : data.batteryPercent >= 20,
+                    ),
+                    _StatusChip(
+                      icon: Icons.location_on_outlined,
+                      label: data.locationServiceEnabled == null
+                          ? '${strings.locationServices}: ${strings.safetyUnknown}'
+                          : strings.locationServices,
+                      ok: data.locationServiceEnabled,
+                    ),
+                    _StatusChip(
+                      icon: Icons.admin_panel_settings_outlined,
+                      label:
+                          '${strings.gpsPermission}: '
+                          '${_permissionLabel(data.locationPermission)}',
+                      ok: _permissionOk(data.locationPermission),
+                    ),
+                    _StatusChip(
+                      icon: Icons.notifications_outlined,
+                      label:
+                          '${strings.safetyNotifications}: '
+                          '${_permissionLabel(data.notificationPermission)}',
+                      ok: _permissionOk(data.notificationPermission),
+                    ),
+                    _StatusChip(
+                      icon: Icons.map_outlined,
+                      label: data.isOfflineMapAvailable == null
+                          ? '${strings.offlineMap}: ${strings.safetyUnknown}'
+                          : strings.offlineMap,
+                      ok: data.isOfflineMapAvailable,
+                    ),
+                    _StatusChip(
+                      icon: Icons.battery_saver_outlined,
+                      label: data.isPowerSaveMode == null
+                          ? '${strings.systemBatterySaver}: ${strings.safetyUnknown}'
+                          : strings.systemBatterySaver,
+                      ok: switch (data.isPowerSaveMode) {
+                        true => false,
+                        false => true,
+                        null => null,
+                      },
+                      warningWhenFalse: true,
+                    ),
+                  ],
                 ),
-                _StatusChip(
-                  icon: Icons.location_on_outlined,
-                  label: strings.locationServices,
-                  ok: data.locationServiceEnabled,
-                ),
-                _StatusChip(
-                  icon: Icons.admin_panel_settings_outlined,
-                  label: strings.gpsPermission,
-                  ok: data.hasLocationPermission,
-                ),
-                _StatusChip(
-                  icon: Icons.map_outlined,
-                  label: strings.offlineMap,
-                  ok: data.isOfflineMapAvailable,
-                ),
-                _StatusChip(
-                  icon: Icons.battery_saver_outlined,
-                  label: strings.systemBatterySaver,
-                  ok: !data.isPowerSaveMode,
-                  warningWhenFalse: true,
+                const SizedBox(height: 8),
+                Text(strings.safetyForegroundHint),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    TextButton(
+                      onPressed: onAppSettings,
+                      child: Text(strings.safetyAppSettings),
+                    ),
+                    TextButton(
+                      onPressed: onLocationSettings,
+                      child: Text(strings.safetyLocationSettings),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -587,18 +683,22 @@ class _StatusChip extends StatelessWidget {
 
   final IconData icon;
   final String label;
-  final bool ok;
+  final bool? ok;
   final bool warningWhenFalse;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final background = ok
+    final background = ok == null
+        ? scheme.surfaceContainerHighest
+        : ok == true
         ? scheme.primaryContainer
         : warningWhenFalse
         ? scheme.tertiaryContainer
         : scheme.errorContainer;
-    final foreground = ok
+    final foreground = ok == null
+        ? scheme.onSurfaceVariant
+        : ok == true
         ? scheme.onPrimaryContainer
         : warningWhenFalse
         ? scheme.onTertiaryContainer
@@ -614,17 +714,19 @@ class _StatusChip extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
-            ok ? Icons.check_circle_outline_rounded : icon,
+            ok == true ? Icons.check_circle_outline_rounded : icon,
             size: 16,
             color: foreground,
           ),
           const SizedBox(width: 6),
-          Text(
-            label,
-            style: TextStyle(
-              color: foreground,
-              fontSize: 11,
-              fontWeight: FontWeight.w800,
+          Flexible(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: foreground,
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+              ),
             ),
           ),
         ],
