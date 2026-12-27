@@ -13,7 +13,11 @@ class GeolocatorTrackRecorder implements TrackRecorder {
     Future<LocationPermission> Function()? checkPermission,
     Future<LocationPermission> Function()? requestPermission,
     Stream<Position> Function(LocationSettings)? positionStream,
-  }) : _isLocationServiceEnabled =
+    Duration Function()? monotonicNow,
+    DateTime Function()? wallNow,
+  }) : _monotonicNow = monotonicNow ?? _startMonotonicClock(),
+       _wallNow = wallNow ?? DateTime.now,
+       _isLocationServiceEnabled =
            isLocationServiceEnabled ?? Geolocator.isLocationServiceEnabled,
        _checkPermission = checkPermission ?? Geolocator.checkPermission,
        _requestPermission = requestPermission ?? Geolocator.requestPermission,
@@ -21,6 +25,16 @@ class GeolocatorTrackRecorder implements TrackRecorder {
            positionStream ??
            ((settings) =>
                Geolocator.getPositionStream(locationSettings: settings));
+
+  // Elapsed recording time is process-monotonic; wall time is reserved for
+  // the GPS sample freshness boundary on resume.
+  final Duration Function() _monotonicNow;
+  final DateTime Function() _wallNow;
+
+  static Duration Function() _startMonotonicClock() {
+    final clock = Stopwatch()..start();
+    return () => clock.elapsed;
+  }
 
   final Future<bool> Function() _isLocationServiceEnabled;
   final Future<LocationPermission> Function() _checkPermission;
@@ -43,7 +57,7 @@ class GeolocatorTrackRecorder implements TrackRecorder {
   double _distanceMeters = 0;
   double _ascentMeters = 0;
   Duration _elapsedBase = Duration.zero;
-  DateTime? _activeStartedAt;
+  Duration? _activeStartedAt;
   double? _currentSpeedMetersPerSecond;
   double? _accuracyMeters;
   BatteryMode _batteryMode = BatteryMode.balanced;
@@ -92,7 +106,7 @@ class GeolocatorTrackRecorder implements TrackRecorder {
     _currentSpeedMetersPerSecond = null;
     _accuracyMeters = null;
     _status = TrackRecorderStatus.recording;
-    _activeStartedAt = DateTime.now();
+    _activeStartedAt = _monotonicNow();
     _emit();
     _startTicker();
 
@@ -165,11 +179,11 @@ class GeolocatorTrackRecorder implements TrackRecorder {
     }
     _requirePositionCleanup();
     _status = TrackRecorderStatus.recording;
-    _activeStartedAt = DateTime.now();
+    _activeStartedAt = _monotonicNow();
     // A resumed stream starts a new measured segment. Native providers may
     // deliver a cached fix from the paused interval before a fresh position.
     _segmentAnchor = null;
-    _resumedAt = _activeStartedAt;
+    _resumedAt = _wallNow();
     _emit();
     _startTicker();
 
@@ -431,10 +445,15 @@ class GeolocatorTrackRecorder implements TrackRecorder {
     });
   }
 
+  Duration _activeElapsedSince(Duration startedAt) {
+    final elapsed = _monotonicNow() - startedAt;
+    return elapsed.isNegative ? Duration.zero : elapsed;
+  }
+
   void _captureElapsed() {
     final startedAt = _activeStartedAt;
     if (startedAt != null) {
-      _elapsedBase += DateTime.now().difference(startedAt);
+      _elapsedBase += _activeElapsedSince(startedAt);
     }
     _activeStartedAt = null;
   }
@@ -442,7 +461,7 @@ class GeolocatorTrackRecorder implements TrackRecorder {
   Duration get _elapsed {
     final startedAt = _activeStartedAt;
     if (_status == TrackRecorderStatus.recording && startedAt != null) {
-      return _elapsedBase + DateTime.now().difference(startedAt);
+      return _elapsedBase + _activeElapsedSince(startedAt);
     }
     return _elapsedBase;
   }
