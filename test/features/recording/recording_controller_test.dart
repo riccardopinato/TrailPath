@@ -66,6 +66,193 @@ void main() {
     expect(completed.first.movingSeconds, 120);
   });
 
+  test('failed final write keeps one stopped activity and exact trace for retry', () async {
+    final database = AppDatabase.memory();
+    final recorder = _FakeTrackRecorder();
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(database),
+        trackRecorderProvider.overrideWithValue(recorder),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await recorder.dispose();
+      await database.close();
+    });
+    final controller = container.read(recordingControllerProvider.notifier);
+    await controller.start();
+    final id = container.read(recordingControllerProvider).activityId;
+    const trace = TrackRecorderSnapshot(
+      status: TrackRecorderStatus.recording,
+      points: [
+        GeoPoint(latitude: 45, longitude: 11),
+        GeoPoint(latitude: 45.001, longitude: 11.001),
+      ],
+      distanceMeters: 140,
+      elapsed: Duration(minutes: 2),
+    );
+    recorder.emit(trace);
+    await Future<void>.delayed(Duration.zero);
+    await database.customStatement(
+      "CREATE TRIGGER fail_completion BEFORE UPDATE OF ended_at ON activities WHEN NEW.ended_at IS NOT NULL BEGIN SELECT RAISE(FAIL, 'fixture completion failure'); END;",
+    );
+    final first = controller.finish('Retain this name');
+    expect(await controller.finish('duplicate'), isFalse);
+    expect(await first, isFalse);
+    final pending = container.read(recordingControllerProvider);
+    expect(pending.activityId, id);
+    expect(pending.hasPendingSave, isTrue);
+    expect(pending.snapshot.points, trace.points);
+    expect(pending.snapshot.distanceMeters, 140);
+    expect(pending.pendingName, 'Retain this name');
+    expect(pending.error, isNotNull);
+    expect(pending.isFinishing, isFalse);
+    final draft = await database.latestRecoverableActivity();
+    expect(draft!.id, id);
+    expect(database.decodeActivityPoints(draft).map((p) => p.latitude), [
+      45,
+      45.001,
+    ]);
+    // Late recorder callbacks must not overwrite the stopped snapshot or error.
+    recorder.emit(
+      const TrackRecorderSnapshot(
+        status: TrackRecorderStatus.idle,
+        points: [],
+        distanceMeters: 0,
+        elapsed: Duration.zero,
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      container.read(recordingControllerProvider).snapshot.points,
+      trace.points,
+    );
+    expect(container.read(recordingControllerProvider).error, pending.error);
+    await controller.start();
+    expect((await database.select(database.activities).get()).length, 1);
+    expect(recorder.stopCalls, 1);
+    await database.customStatement('DROP TRIGGER fail_completion');
+    expect(await controller.finish(pending.pendingName!), isTrue);
+    expect(recorder.stopCalls, 1);
+    expect(await database.latestRecoverableActivity(), isNull);
+    final finished = (await database.watchCompletedActivities().first).single;
+    expect(finished.id, id);
+    expect(finished.name, 'Retain this name');
+    expect(database.decodeActivityPoints(finished).map((p) => p.latitude), [
+      45,
+      45.001,
+    ]);
+    expect(container.read(recordingControllerProvider).hasPendingSave, isFalse);
+  });
+
+  test('missing or completed activity cannot be completed again', () async {
+    final database = AppDatabase.memory();
+    addTearDown(database.close);
+    const trace = TrackRecorderSnapshot(
+      status: TrackRecorderStatus.completed,
+      points: [
+        GeoPoint(latitude: 45, longitude: 11),
+        GeoPoint(latitude: 45.001, longitude: 11.001),
+      ],
+      distanceMeters: 140,
+      elapsed: Duration(minutes: 2),
+    );
+    await expectLater(
+      database.completeActivity(
+        activityId: 'missing',
+        name: 'trace',
+        snapshot: trace,
+      ),
+      throwsStateError,
+    );
+    final id = await database.createActivityDraft(profile: RouteProfile.hiking);
+    await database.completeActivity(
+      activityId: id,
+      name: 'Original',
+      snapshot: trace,
+    );
+    await expectLater(
+      database.completeActivity(
+        activityId: id,
+        name: 'duplicate',
+        snapshot: trace,
+      ),
+      throwsStateError,
+    );
+    await database.updateActivityDraft(
+      activityId: id,
+      snapshot: const TrackRecorderSnapshot(
+        status: TrackRecorderStatus.paused,
+        points: [],
+        distanceMeters: 0,
+        elapsed: Duration.zero,
+      ),
+    );
+    final saved = (await database.watchCompletedActivities().first).single;
+    expect(saved.name, 'Original');
+    expect(saved.distanceMeters, 140);
+    expect(database.decodeActivityPoints(saved), hasLength(2));
+  });
+
+  test('discard claims transition before delayed recorder stop', () async {
+    final database = AppDatabase.memory();
+    final recorder = _FakeTrackRecorder();
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(database),
+        trackRecorderProvider.overrideWithValue(recorder),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await recorder.dispose();
+      await database.close();
+    });
+    const trace = TrackRecorderSnapshot(
+      status: TrackRecorderStatus.completed,
+      points: [
+        GeoPoint(latitude: 45, longitude: 11),
+        GeoPoint(latitude: 45.001, longitude: 11.001),
+      ],
+      distanceMeters: 140,
+      elapsed: Duration(minutes: 2),
+    );
+    final prior = await database.createActivityDraft(
+      profile: RouteProfile.hiking,
+    );
+    await database.completeActivity(
+      activityId: prior,
+      name: 'Prior completed',
+      snapshot: trace,
+    );
+    final controller = container.read(recordingControllerProvider.notifier);
+    await controller.start();
+    await controller.pause();
+    final draft = container.read(recordingControllerProvider).activityId;
+    expect(draft, isNotNull);
+    recorder.stopEntered = Completer<void>();
+    recorder.stopRelease = Completer<void>();
+    final discarded = controller.discard();
+    await recorder.stopEntered!.future;
+    try {
+      expect(await controller.finish('Must not finish'), isFalse);
+      await controller.start();
+      await controller.resume();
+      expect(container.read(recordingControllerProvider).activityId, draft);
+      expect(recorder.stopCalls, 1);
+    } finally {
+      recorder.stopRelease!.complete();
+    }
+    await discarded;
+    expect(await database.latestRecoverableActivity(), isNull);
+    final saved = (await database.watchCompletedActivities().first).single;
+    expect(saved.id, prior);
+    // Draft-only deletion never touches completed activities.
+    await database.discardActivityDraft(prior);
+    expect((await database.watchCompletedActivities().first).single.id, prior);
+  });
+
   test('overlapping start creates only one recoverable activity', () async {
     final database = AppDatabase.memory();
     final recorder = _FakeTrackRecorder();
@@ -242,6 +429,9 @@ class _FakeTrackRecorder implements TrackRecorder {
   Stream<TrackRecorderSnapshot> get snapshots => _controller.stream;
 
   BatteryMode mode = BatteryMode.balanced;
+  int stopCalls = 0;
+  Completer<void>? stopEntered;
+  Completer<void>? stopRelease;
 
   @override
   Future<void> setBatteryMode(BatteryMode value) async {
@@ -306,6 +496,9 @@ class _FakeTrackRecorder implements TrackRecorder {
 
   @override
   Future<TrackRecorderSnapshot> stop() async {
+    stopCalls++;
+    stopEntered?.complete();
+    if (stopRelease != null) await stopRelease!.future;
     final completed = TrackRecorderSnapshot(
       status: TrackRecorderStatus.completed,
       points: _snapshot.points,

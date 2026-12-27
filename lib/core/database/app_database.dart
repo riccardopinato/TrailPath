@@ -296,7 +296,9 @@ class AppDatabase extends _$AppDatabase {
     required String activityId,
     required TrackRecorderSnapshot snapshot,
   }) async {
-    await (update(activities)..where((row) => row.id.equals(activityId))).write(
+    await (update(
+      activities,
+    )..where((row) => row.id.equals(activityId) & row.endedAt.isNull())).write(
       ActivitiesCompanion(
         updatedAt: Value(DateTime.now()),
         distanceMeters: Value(snapshot.distanceMeters),
@@ -313,18 +315,33 @@ class AppDatabase extends _$AppDatabase {
     required String name,
     required TrackRecorderSnapshot snapshot,
   }) async {
-    await (update(activities)..where((row) => row.id.equals(activityId))).write(
-      ActivitiesCompanion(
-        name: Value(name),
-        endedAt: Value(DateTime.now()),
-        updatedAt: Value(DateTime.now()),
-        distanceMeters: Value(snapshot.distanceMeters),
-        ascentMeters: Value(snapshot.ascentMeters),
-        movingSeconds: Value(snapshot.elapsed.inSeconds),
-        encodedGeometry: Value(_encodePoints(snapshot.points)),
-        isPaused: const Value(false),
-      ),
-    );
+    final affected =
+        await (update(
+              activities,
+            )..where((row) => row.id.equals(activityId) & row.endedAt.isNull()))
+            .write(
+              ActivitiesCompanion(
+                name: Value(name),
+                endedAt: Value(DateTime.now()),
+                updatedAt: Value(DateTime.now()),
+                distanceMeters: Value(snapshot.distanceMeters),
+                ascentMeters: Value(snapshot.ascentMeters),
+                movingSeconds: Value(snapshot.elapsed.inSeconds),
+                encodedGeometry: Value(_encodePoints(snapshot.points)),
+                isPaused: const Value(false),
+              ),
+            );
+    if (affected != 1) {
+      throw StateError(
+        'Activity draft no longer exists or is already completed.',
+      );
+    }
+  }
+
+  Future<void> discardActivityDraft(String activityId) async {
+    await (delete(
+      activities,
+    )..where((row) => row.id.equals(activityId) & row.endedAt.isNull())).go();
   }
 
   Future<void> discardActivity(String activityId) async {

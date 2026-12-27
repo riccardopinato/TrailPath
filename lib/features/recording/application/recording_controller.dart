@@ -25,6 +25,8 @@ class RecordingState {
     this.activityId,
     this.hasRecoveredDraft = false,
     this.isCheckingRecovery = false,
+    this.isFinishing = false,
+    this.pendingName,
     this.error,
   });
 
@@ -33,11 +35,16 @@ class RecordingState {
   final String? activityId;
   final bool hasRecoveredDraft;
   final bool isCheckingRecovery;
+  final bool isFinishing;
+  final String? pendingName;
   final String? error;
 
   bool get isActive =>
       snapshot.status == TrackRecorderStatus.recording ||
       snapshot.status == TrackRecorderStatus.paused;
+
+  bool get hasPendingSave =>
+      activityId != null && snapshot.status == TrackRecorderStatus.completed;
 
   RecordingState copyWith({
     TrackRecorderSnapshot? snapshot,
@@ -46,6 +53,8 @@ class RecordingState {
     bool clearActivityId = false,
     bool? hasRecoveredDraft,
     bool? isCheckingRecovery,
+    bool? isFinishing,
+    String? pendingName,
     String? error,
     bool clearError = false,
   }) {
@@ -55,6 +64,8 @@ class RecordingState {
       activityId: clearActivityId ? null : activityId ?? this.activityId,
       hasRecoveredDraft: hasRecoveredDraft ?? this.hasRecoveredDraft,
       isCheckingRecovery: isCheckingRecovery ?? this.isCheckingRecovery,
+      isFinishing: isFinishing ?? this.isFinishing,
+      pendingName: pendingName ?? this.pendingName,
       error: clearError ? null : error ?? this.error,
     );
   }
@@ -68,6 +79,7 @@ class RecordingController extends Notifier<RecordingState> {
   TrackRecorderStatus? _lastPersistedStatus;
   bool _recoveryChecked = false;
   bool _starting = false;
+  bool _recordingTransition = false;
   late TrackRecorder _recorder;
   late AppDatabase _database;
 
@@ -89,7 +101,11 @@ class RecordingController extends Notifier<RecordingState> {
   }
 
   Future<void> checkRecovery() async {
-    if (_recoveryChecked || state.isActive || _starting) {
+    if (_recoveryChecked ||
+        state.isActive ||
+        state.hasPendingSave ||
+        state.isFinishing ||
+        _starting) {
       return;
     }
     _recoveryChecked = true;
@@ -145,14 +161,22 @@ class RecordingController extends Notifier<RecordingState> {
   }
 
   void setProfile(RouteProfile profile) {
-    if (state.isActive) {
+    if (state.isActive ||
+        state.hasPendingSave ||
+        state.isFinishing ||
+        _starting) {
       return;
     }
     state = state.copyWith(profile: profile);
   }
 
   Future<void> start() async {
-    if (state.isActive || state.isCheckingRecovery || _starting) {
+    if (state.isActive ||
+        state.hasPendingSave ||
+        state.isFinishing ||
+        state.isCheckingRecovery ||
+        _starting ||
+        _recordingTransition) {
       return;
     }
 
@@ -215,97 +239,128 @@ class RecordingController extends Notifier<RecordingState> {
   }
 
   Future<void> pause() async {
-    if (state.snapshot.status != TrackRecorderStatus.recording) {
+    if (state.snapshot.status != TrackRecorderStatus.recording ||
+        state.isFinishing ||
+        _starting ||
+        _recordingTransition) {
       return;
     }
+    _recordingTransition = true;
+    try {
+      final activityId = state.activityId;
+      final current = state.snapshot;
 
-    final activityId = state.activityId;
-    final current = state.snapshot;
-
-    // Persist a paused checkpoint before exposing the paused recorder state.
-    // This closes the kill/restart race where Android could terminate the
-    // process immediately after the UI changed to "Resume" but before the
-    // asynchronous autosave reached SQLite. This write is awaited directly
-    // so a database failure cannot be swallowed by the background autosave
-    // chain while the UI still transitions to paused.
-    if (activityId != null) {
-      final checkpoint = TrackRecorderSnapshot(
-        status: TrackRecorderStatus.paused,
-        points: current.points,
-        distanceMeters: current.distanceMeters,
-        ascentMeters: current.ascentMeters,
-        elapsed: current.elapsed,
-        currentSpeedMetersPerSecond: current.currentSpeedMetersPerSecond,
-        accuracyMeters: current.accuracyMeters,
-      );
-
-      await _persistChain;
-      try {
-        await _database.updateActivityDraft(
-          activityId: activityId,
-          snapshot: checkpoint,
+      // Persist a paused checkpoint before exposing the paused recorder state.
+      // This closes the kill/restart race where Android could terminate the
+      // process immediately after the UI changed to "Resume" but before the
+      // asynchronous autosave reached SQLite. This write is awaited directly
+      // so a database failure cannot be swallowed by the background autosave
+      // chain while the UI still transitions to paused.
+      if (activityId != null) {
+        final checkpoint = TrackRecorderSnapshot(
+          status: TrackRecorderStatus.paused,
+          points: current.points,
+          distanceMeters: current.distanceMeters,
+          ascentMeters: current.ascentMeters,
+          elapsed: current.elapsed,
+          currentSpeedMetersPerSecond: current.currentSpeedMetersPerSecond,
+          accuracyMeters: current.accuracyMeters,
         );
-      } on Object catch (error) {
-        if (ref.mounted) {
-          state = state.copyWith(error: error.toString());
+
+        await _persistChain;
+        try {
+          await _database.updateActivityDraft(
+            activityId: activityId,
+            snapshot: checkpoint,
+          );
+        } on Object catch (error) {
+          if (ref.mounted) {
+            state = state.copyWith(error: error.toString());
+          }
+          return;
         }
-        return;
+
+        if (!ref.mounted) {
+          return;
+        }
       }
 
-      if (!ref.mounted) {
-        return;
+      await _recorder.pause();
+      if (ref.mounted) {
+        await _flushAutosave();
       }
-    }
-
-    await _recorder.pause();
-    if (ref.mounted) {
-      await _flushAutosave();
+    } finally {
+      _recordingTransition = false;
     }
   }
 
   Future<void> resume() async {
-    if (state.snapshot.status != TrackRecorderStatus.paused) {
+    if (state.snapshot.status != TrackRecorderStatus.paused ||
+        state.isFinishing ||
+        _starting ||
+        _recordingTransition) {
       return;
     }
-
-    final permissions = ref.read(runtimePermissionProvider);
-    final batteryModeFuture = ref.read(batteryModeProvider.future);
-    state = state.copyWith(hasRecoveredDraft: false, clearError: true);
-
+    _recordingTransition = true;
     try {
-      await permissions.prepareRecording();
-      if (!ref.mounted) {
-        return;
+      final permissions = ref.read(runtimePermissionProvider);
+      final batteryModeFuture = ref.read(batteryModeProvider.future);
+      state = state.copyWith(hasRecoveredDraft: false, clearError: true);
+
+      try {
+        await permissions.prepareRecording();
+        if (!ref.mounted) {
+          return;
+        }
+        final batteryMode = await batteryModeFuture;
+        if (!ref.mounted) {
+          return;
+        }
+        await _recorder.setBatteryMode(batteryMode);
+        if (!ref.mounted) {
+          return;
+        }
+        await _recorder.resume();
+      } on Object catch (error) {
+        if (ref.mounted) {
+          state = state.copyWith(error: error.toString());
+        }
       }
-      final batteryMode = await batteryModeFuture;
-      if (!ref.mounted) {
-        return;
-      }
-      await _recorder.setBatteryMode(batteryMode);
-      if (!ref.mounted) {
-        return;
-      }
-      await _recorder.resume();
-    } on Object catch (error) {
-      if (ref.mounted) {
-        state = state.copyWith(error: error.toString());
-      }
+    } finally {
+      _recordingTransition = false;
     }
   }
 
   Future<bool> finish(String name) async {
     final activityId = state.activityId;
-    if (activityId == null || !state.isActive) {
+    if (activityId == null ||
+        (!state.isActive && !state.hasPendingSave) ||
+        state.isFinishing ||
+        _starting ||
+        _recordingTransition) {
       return false;
     }
 
     final profile = state.profile;
+    final safeName = name.trim().isEmpty ? 'TrailPath activity' : name.trim();
+    state = state.copyWith(
+      isFinishing: true,
+      pendingName: safeName,
+      clearError: true,
+    );
     try {
-      final completed = await _recorder.stop();
+      // The exact stopped snapshot remains available after a failed final write.
+      // A retry must reuse this ID and must not stop or start the platform again.
+      final completed = state.hasPendingSave
+          ? state.snapshot
+          : await _recorder.stop();
+      if (ref.mounted) {
+        state = state.copyWith(snapshot: completed);
+      }
       await _persistChain;
 
       if (completed.points.length < 2) {
-        await _database.discardActivity(activityId);
+        await _database.discardActivityDraft(activityId);
         if (ref.mounted) {
           state = RecordingState(profile: profile);
           _resetPersistenceState();
@@ -313,9 +368,15 @@ class RecordingController extends Notifier<RecordingState> {
         return false;
       }
 
+      // Persist the final trace as a recoverable draft before the terminal
+      // write, so a failed finalization does not leave only an older autosave.
+      await _database.updateActivityDraft(
+        activityId: activityId,
+        snapshot: completed,
+      );
       await _database.completeActivity(
         activityId: activityId,
-        name: name.trim().isEmpty ? 'TrailPath activity' : name.trim(),
+        name: safeName,
         snapshot: completed,
       );
 
@@ -329,28 +390,45 @@ class RecordingController extends Notifier<RecordingState> {
         state = state.copyWith(error: error.toString());
       }
       return false;
+    } finally {
+      if (ref.mounted && state.isFinishing) {
+        state = state.copyWith(isFinishing: false);
+      }
     }
   }
 
   Future<void> discard() async {
+    if (state.isFinishing ||
+        state.hasPendingSave ||
+        _starting ||
+        _recordingTransition) {
+      return;
+    }
+    _recordingTransition = true;
     final activityId = state.activityId;
     final profile = state.profile;
     try {
-      if (state.isActive) {
-        await _recorder.stop();
+      try {
+        if (state.isActive) {
+          await _recorder.stop();
+        }
+      } on Object {
+        // Explicitly confirmed discard still applies if the recorder stopped.
       }
-    } on Object {
-      // The local draft is discarded even if the platform recorder already
-      // stopped or the location stream was interrupted.
-    }
-
-    if (activityId != null) {
-      await _database.discardActivity(activityId);
-    }
-
-    if (ref.mounted) {
-      state = RecordingState(profile: profile);
-      _resetPersistenceState();
+      await _persistChain;
+      if (activityId != null) {
+        await _database.discardActivityDraft(activityId);
+      }
+      if (ref.mounted) {
+        state = RecordingState(profile: profile);
+        _resetPersistenceState();
+      }
+    } on Object catch (error) {
+      if (ref.mounted) {
+        state = state.copyWith(error: error.toString());
+      }
+    } finally {
+      _recordingTransition = false;
     }
   }
 
@@ -361,14 +439,17 @@ class RecordingController extends Notifier<RecordingState> {
     }
     _subscription = _recorder.snapshots.listen(
       (snapshot) {
-        if (!ref.mounted) {
+        if (!ref.mounted ||
+            state.activityId == null ||
+            state.isFinishing ||
+            state.hasPendingSave) {
           return;
         }
         state = state.copyWith(snapshot: snapshot, clearError: true);
         _scheduleAutosave(snapshot);
       },
       onError: (Object error, StackTrace stackTrace) {
-        if (ref.mounted) {
+        if (ref.mounted && !state.isFinishing && !state.hasPendingSave) {
           state = state.copyWith(error: error.toString());
         }
       },
@@ -432,7 +513,7 @@ class RecordingController extends Notifier<RecordingState> {
 
   Future<void> _safeDiscardDraft(String activityId) async {
     try {
-      await _database.discardActivity(activityId);
+      await _database.discardActivityDraft(activityId);
     } on Object {
       // Best effort cleanup if the owning provider/container is shutting down.
     }

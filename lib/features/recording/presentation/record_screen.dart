@@ -176,7 +176,16 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
     final now = DateTime.now();
     final defaultName =
         '${strings.record} ${now.day}/${now.month} ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
-    final controller = TextEditingController(text: defaultName);
+    final currentRecording = ref.read(recordingControllerProvider);
+    final activityId = currentRecording.activityId;
+    if (activityId == null ||
+        currentRecording.isFinishing ||
+        (!currentRecording.isActive && !currentRecording.hasPendingSave)) {
+      return;
+    }
+    final controller = TextEditingController(
+      text: currentRecording.pendingName ?? defaultName,
+    );
 
     final name = await showDialog<String>(
       context: context,
@@ -206,10 +215,16 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
     if (!mounted || name == null) {
       return;
     }
+    final latest = ref.read(recordingControllerProvider);
+    if (latest.activityId != activityId ||
+        latest.isFinishing ||
+        (!latest.isActive && !latest.hasPendingSave)) {
+      return;
+    }
 
     final saved = await recordingController.finish(name);
 
-    if (!mounted) {
+    if (!mounted || ref.read(recordingControllerProvider).activityId != null) {
       return;
     }
 
@@ -237,6 +252,8 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
   Future<void> _discardRecording() async {
     final strings = AppLocalizations.of(context);
     final recordingController = ref.read(recordingControllerProvider.notifier);
+    final activityId = ref.read(recordingControllerProvider).activityId;
+    if (activityId == null) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -255,11 +272,20 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
       ),
     );
 
-    if (confirmed != true) {
+    if (!mounted || confirmed != true) {
+      return;
+    }
+    final latest = ref.read(recordingControllerProvider);
+    if (latest.activityId != activityId ||
+        latest.isFinishing ||
+        latest.hasPendingSave) {
       return;
     }
 
     await recordingController.discard();
+    if (!mounted || ref.read(recordingControllerProvider).activityId != null) {
+      return;
+    }
     await _syncTrack(
       const TrackRecorderSnapshot(
         status: TrackRecorderStatus.idle,
@@ -344,7 +370,9 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
                       ),
                       const SizedBox(width: 8),
                       Text(
-                        snapshot.status == TrackRecorderStatus.recording
+                        state.hasPendingSave
+                            ? strings.save
+                            : snapshot.status == TrackRecorderStatus.recording
                             ? strings.recording
                             : snapshot.status == TrackRecorderStatus.paused
                             ? strings.paused
@@ -536,7 +564,7 @@ class _RecorderPanel extends StatelessWidget {
               ),
             ],
           ),
-          if (!active) ...[
+          if (!active && !state.hasPendingSave && !state.isFinishing) ...[
             const SizedBox(height: 12),
             SizedBox(
               height: 38,
@@ -572,10 +600,20 @@ class _RecorderPanel extends StatelessWidget {
             ),
           Row(
             children: [
-              if (!active)
+              if (state.hasPendingSave)
                 Expanded(
                   child: FilledButton.icon(
-                    onPressed: state.isCheckingRecovery ? null : onStart,
+                    onPressed: state.isFinishing ? null : onFinish,
+                    icon: const Icon(Icons.save_rounded),
+                    label: Text(strings.save),
+                  ),
+                )
+              else if (!active)
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: state.isCheckingRecovery || state.isFinishing
+                        ? null
+                        : onStart,
                     icon: const Icon(Icons.play_arrow_rounded),
                     label: Text(strings.startRecording),
                   ),
@@ -583,7 +621,9 @@ class _RecorderPanel extends StatelessWidget {
               else ...[
                 Expanded(
                   child: FilledButton.tonalIcon(
-                    onPressed: snapshot.status == TrackRecorderStatus.recording
+                    onPressed: state.isFinishing
+                        ? null
+                        : snapshot.status == TrackRecorderStatus.recording
                         ? onPause
                         : onResume,
                     icon: Icon(
@@ -601,13 +641,15 @@ class _RecorderPanel extends StatelessWidget {
                 const SizedBox(width: 9),
                 Expanded(
                   child: FilledButton.icon(
-                    onPressed: onFinish,
+                    onPressed: state.isFinishing ? null : onFinish,
                     icon: const Icon(Icons.stop_rounded),
                     label: Text(strings.finish),
                   ),
                 ),
               ],
-              if (state.hasRecoveredDraft) ...[
+              if (state.hasRecoveredDraft &&
+                  !state.hasPendingSave &&
+                  !state.isFinishing) ...[
                 const SizedBox(width: 9),
                 IconButton.filledTonal(
                   tooltip: strings.discard,
@@ -617,27 +659,29 @@ class _RecorderPanel extends StatelessWidget {
               ],
             ],
           ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Icon(
-                Icons.notifications_active_outlined,
-                size: 15,
-                color: scheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  strings.backgroundRecording,
-                  style: TextStyle(
-                    color: scheme.onSurfaceVariant,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
+          if (!state.hasPendingSave) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Icon(
+                  Icons.notifications_active_outlined,
+                  size: 15,
+                  color: scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    strings.backgroundRecording,
+                    style: TextStyle(
+                      color: scheme.onSurfaceVariant,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
+          ],
         ],
       ),
     );
