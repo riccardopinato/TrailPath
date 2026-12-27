@@ -1080,7 +1080,6 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
         });
       }
     }
-
   }
 
   Future<void> _saveRoute() async {
@@ -2028,9 +2027,8 @@ class _ElevationPanelState extends State<_ElevationPanel> {
             Align(
               alignment: Alignment.centerRight,
               child: TextButton.icon(
-                onPressed: () => widget.onSampleFocused!(
-                  profile.samples[_committedIndex!],
-                ),
+                onPressed: () =>
+                    widget.onSampleFocused!(profile.samples[_committedIndex!]),
                 icon: const Icon(Icons.place_outlined, size: 18),
                 label: Text(widget.strings.showElevationOnMap),
               ),
