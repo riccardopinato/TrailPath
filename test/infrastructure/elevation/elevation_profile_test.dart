@@ -29,6 +29,35 @@ void main() {
     expect(profile.samples[2].gradePercent, lessThan(0));
   });
 
+  test('chart selection uses real cumulative distance for uneven samples', () {
+    final profile = buildElevationProfile(
+      const [
+        GeoPoint(latitude: 45, longitude: 11, elevationMeters: 100),
+        GeoPoint(latitude: 45.001, longitude: 11, elevationMeters: 140),
+        GeoPoint(latitude: 45.01, longitude: 11, elevationMeters: 120),
+      ],
+      source: 'synthetic GPX',
+    );
+
+    expect(nearestElevationSampleIndex(profile, 0.1), 1);
+    expect(nearestElevationSampleIndex(profile, 0.9), 2);
+    expect(nearestElevationSampleIndex(profile, -0.5), 0);
+    expect(nearestElevationSampleIndex(profile, 1.5), 2);
+    expect(nearestElevationSampleIndex(profile, double.nan), isNull);
+    expect(
+      nearestElevationSampleIndex(const ElevationProfile.unavailable(), 0.5),
+      isNull,
+    );
+    final coincident = buildElevationProfile(
+      const [
+        GeoPoint(latitude: 45, longitude: 11, elevationMeters: 100),
+        GeoPoint(latitude: 45, longitude: 11, elevationMeters: 101),
+      ],
+      source: 'synthetic',
+    );
+    expect(nearestElevationSampleIndex(coincident, 0.5), isNull);
+  });
+
   test('elevation noise threshold filters tiny DEM oscillations', () {
     final profile = buildElevationProfile(
       const [
