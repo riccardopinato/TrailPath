@@ -179,10 +179,30 @@ void main() {
       final chart = find.byKey(const ValueKey('elevation-profile-chart'));
       await tester.ensureVisible(chart);
       await tester.pumpAndSettle();
+      final chartSemantics = find.ancestor(
+        of: chart,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is Semantics &&
+              widget.properties.label == strings.elevationProfile,
+        ),
+      );
+      final initial = tester.widget<Semantics>(chartSemantics).properties;
+      expect(initial.value, endsWith('100 m'));
+      expect(initial.increasedValue, endsWith('140 m'));
+      expect(initial.decreasedValue, isNull);
+      expect(initial.onIncrease, isNotNull);
+      expect(initial.onDecrease, isNull);
       final rect = tester.getRect(chart);
       await tester.tapAt(Offset(rect.left + rect.width * 0.1, rect.center.dy));
       await tester.pumpAndSettle();
       expect(find.text('140 m'), findsOneWidget);
+      final middle = tester.widget<Semantics>(chartSemantics).properties;
+      expect(middle.value, endsWith('140 m'));
+      expect(middle.increasedValue, endsWith('120 m'));
+      expect(middle.decreasedValue, endsWith('100 m'));
+      expect(middle.onIncrease, isNotNull);
+      expect(middle.onDecrease, isNotNull);
       final focus = find.text(strings.showElevationOnMap);
       await tester.ensureVisible(focus);
       await tester.pumpAndSettle();

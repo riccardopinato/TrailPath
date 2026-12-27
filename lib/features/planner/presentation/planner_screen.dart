@@ -1960,14 +1960,23 @@ class _ElevationPanelState extends State<_ElevationPanel> {
           const SizedBox(height: 8),
           LayoutBuilder(
             builder: (context, constraints) {
+              String sampleValue(ElevationSample sample) =>
+                  '${_formatDistance(sample.distanceMeters)}, ${sample.point.elevationMeters!.round()} m';
+              final hasNext = selectedIndex < profile.samples.length - 1;
+              final hasPrevious = selectedIndex > 0;
               return Semantics(
                 label: widget.strings.elevationProfile,
-                value:
-                    '${_formatDistance(selected.distanceMeters)}, ${selected.point.elevationMeters!.round()} m',
-                onIncrease: selectedIndex < profile.samples.length - 1
+                value: sampleValue(selected),
+                increasedValue: hasNext
+                    ? sampleValue(profile.samples[selectedIndex + 1])
+                    : null,
+                decreasedValue: hasPrevious
+                    ? sampleValue(profile.samples[selectedIndex - 1])
+                    : null,
+                onIncrease: hasNext
                     ? () => _selectIndex(selectedIndex + 1, commit: true)
                     : null,
-                onDecrease: selectedIndex > 0
+                onDecrease: hasPrevious
                     ? () => _selectIndex(selectedIndex - 1, commit: true)
                     : null,
                 child: GestureDetector(
