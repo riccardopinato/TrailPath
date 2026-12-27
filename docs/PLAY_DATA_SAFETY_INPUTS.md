@@ -32,3 +32,9 @@ This is a technical inventory, not a Google Play declaration or privacy policy.
 - No STOREREADY/PASS in Release Kit from this inventory.
 
 Sources: `README.md`, `docs/PRIVACY.md`, `android/app/src/main/AndroidManifest.xml`, `pubspec.yaml`.
+
+## Source delta — retained recording drafts after save failure
+
+At `a1b16ecb86b3a17ce1dd7cf755c7f25398cacaa9` (#59), local location records include **unfinished recording drafts**, not just activities explicitly saved by the user. `lib/features/recording/application/recording_controller.dart` (blob `55d5e23b230ac2117cbbf94b20382170091bd823`) awaits the final trace write to its existing draft before terminal finalization and retains the stopped trace in memory for retry on save failure. If the draft write succeeds and finalization fails, the persisted final trace remains recoverable; if the draft write itself fails, do not assume all final points were persisted. On restart a recoverable draft is restored paused; explicit discard is available for that recovered draft, not while a stopped save is pending. `lib/core/database/app_database.dart` (blob `017327a301c7f9dd3171083c3c1c4aee825658ce`) stores activity drafts locally and provides draft/activity deletion. Do not promise that stopping without a successful final save erases location history. Verify synthetic interrupted/failure/recovery/discard and clear-data paths, including retention, exact persisted fields and no automatic upload of drafts. The user-facing privacy draft should distinguish autosaved/unfinished recordings from completed activities before approval.
+
+Manifest blob `f4a8c256d1bd25ac0b1a8f663bb13566ec02f32a` and exclusion rules blob `224515d8b15faaaff5fbe052391b855b0429ceb2` remain unchanged; platform backup disabled does not establish at-rest encryption or physical/OEM behavior. No release, SDK, traffic, permission or Data Safety gate promoted by this source reconciliation.
