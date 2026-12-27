@@ -19,6 +19,7 @@ import 'package:trail_path/core/services/service_providers.dart';
 import 'package:trail_path/features/planner/application/route_planner_controller.dart';
 
 import 'package:trail_path/features/planner/presentation/planner_map_toolbar.dart';
+import 'package:trail_path/features/planner/presentation/waypoint_reorder_actions.dart';
 
 class PlannerScreen extends ConsumerStatefulWidget {
   const PlannerScreen({super.key});
@@ -567,6 +568,19 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
     ref.read(routePlannerProvider.notifier).removePoint(index);
   }
 
+  void _reorderSelectedWaypoint(int offset) {
+    final index = _selectedWaypointIndex;
+    if (index == null || _draggingFeature || _traceMode) {
+      return;
+    }
+    if (ref
+        .read(routePlannerProvider.notifier)
+        .reorderWaypoint(index, offset)) {
+      setState(() => _selectedWaypointIndex = index + offset);
+      unawaited(_syncPlannerAnnotations());
+    }
+  }
+
   void _onCircleTapped(Circle circle) {
     final kind = circle.data?['kind'];
     if (kind == 'midpoint') {
@@ -864,32 +878,43 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
     }
 
     final planner = ref.read(routePlannerProvider);
-    final displayGeometry = simplifyPolylineForDisplay(
-      planner.geometry,
-      toleranceMeters: 1.5,
-      maxPoints: 2200,
-    );
-    final routeGeometry = displayGeometry.map(_latLng).toList(growable: false);
+    final routeGeometries =
+        plannerDisplayPolylineChunks(
+              planner.geometry,
+              protectedPoints: planner.points,
+              toleranceMeters: 1.5,
+              maxPoints: 2200,
+            )
+            .map((chunk) => chunk.map(_latLng).toList(growable: false))
+            .toList(growable: false);
     final waypoints = planner.points.map(_latLng).toList(growable: false);
 
-    final routeOptions = routeGeometry.length >= 2
-        ? <LineOptions>[
-            LineOptions(
-              geometry: routeGeometry,
-              lineColor: _routeSelected ? '#1976D2' : '#FFFFFF',
-              lineWidth: _routeSelected ? 10.0 : 8.0,
-              lineOpacity: _routeSelected ? 0.82 : 0.88,
-              lineJoin: 'round',
-            ),
-            LineOptions(
-              geometry: routeGeometry,
-              lineColor: '#21633C',
-              lineWidth: 5.0,
-              lineOpacity: 0.98,
-              lineJoin: 'round',
-            ),
-          ]
-        : const <LineOptions>[];
+    final routeOptions = <LineOptions>[
+      // All casings first, then all route strokes, so a chunk seam does not
+      // place a casing over the preceding route stroke.
+      for (final geometry in routeGeometries)
+        LineOptions(
+          geometry: geometry,
+          lineColor: _routeSelected ? '#1976D2' : '#FFFFFF',
+          lineWidth: _routeSelected ? 10.0 : 8.0,
+          lineOpacity: _routeSelected ? 0.82 : 0.88,
+          lineJoin: 'round',
+        ),
+      for (final geometry in routeGeometries)
+        LineOptions(
+          geometry: geometry,
+          lineColor: '#21633C',
+          lineWidth: 5.0,
+          lineOpacity: 0.98,
+          lineJoin: 'round',
+        ),
+    ];
+    final routeData = <Map<String, dynamic>>[
+      for (final _ in routeGeometries)
+        const <String, dynamic>{'kind': 'route', 'role': 'casing'},
+      for (final _ in routeGeometries)
+        const <String, dynamic>{'kind': 'route', 'role': 'route'},
+    ];
 
     final routeLinesCurrent =
         _routeLines.length == routeOptions.length &&
@@ -907,10 +932,7 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
       }
       _routeLines = routeOptions.isEmpty
           ? const []
-          : await controller.addLines(routeOptions, const [
-              <String, dynamic>{'kind': 'route', 'role': 'casing'},
-              <String, dynamic>{'kind': 'route', 'role': 'route'},
-            ]);
+          : await controller.addLines(routeOptions, routeData);
     }
 
     final waypointOptions = <CircleOptions>[
@@ -1343,7 +1365,7 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
           child: SafeArea(
             top: false,
             minimum: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-            child: _PlannerCard(
+            child: PlannerCard(
               strings: strings,
               planner: planner,
               position: _position,
@@ -1360,6 +1382,20 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
               onRemoveWaypoint: _selectedWaypointIndex == null
                   ? null
                   : _removeSelectedWaypoint,
+              onMoveEarlier:
+                  !_draggingFeature &&
+                      !_traceMode &&
+                      _selectedWaypointIndex != null &&
+                      planner.canReorderWaypoint(_selectedWaypointIndex!, -1)
+                  ? () => _reorderSelectedWaypoint(-1)
+                  : null,
+              onMoveLater:
+                  !_draggingFeature &&
+                      !_traceMode &&
+                      _selectedWaypointIndex != null &&
+                      planner.canReorderWaypoint(_selectedWaypointIndex!, 1)
+                  ? () => _reorderSelectedWaypoint(1)
+                  : null,
               onClear: planner.points.isEmpty ? null : _clearRoute,
               onImport: _importGpx,
               onShare: planner.canSave ? _shareCurrentGpx : null,
@@ -1372,8 +1408,10 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
   }
 }
 
-class _PlannerCard extends StatelessWidget {
-  const _PlannerCard({
+/// Native planner summary, independently testable without mounting the map.
+class PlannerCard extends StatelessWidget {
+  const PlannerCard({
+    super.key,
     required this.strings,
     required this.planner,
     required this.position,
@@ -1383,6 +1421,8 @@ class _PlannerCard extends StatelessWidget {
     required this.routeSelected,
     required this.draggingFeature,
     required this.onRemoveWaypoint,
+    required this.onMoveEarlier,
+    required this.onMoveLater,
     required this.onClear,
     required this.onImport,
     required this.onShare,
@@ -1398,6 +1438,8 @@ class _PlannerCard extends StatelessWidget {
   final bool routeSelected;
   final bool draggingFeature;
   final VoidCallback? onRemoveWaypoint;
+  final VoidCallback? onMoveEarlier;
+  final VoidCallback? onMoveLater;
   final VoidCallback? onClear;
   final VoidCallback onImport;
   final VoidCallback? onShare;
@@ -1409,262 +1451,294 @@ class _PlannerCard extends StatelessWidget {
     final heading = position?.headingDegrees;
     final accuracy = position?.accuracyMeters;
 
-    return Container(
-      padding: const EdgeInsets.fromLTRB(18, 16, 18, 15),
-      decoration: BoxDecoration(
-        color: scheme.surface.withValues(alpha: 0.97),
-        borderRadius: BorderRadius.circular(26),
-        boxShadow: [
-          BoxShadow(
-            blurRadius: 28,
-            offset: const Offset(0, 12),
-            color: Colors.black.withValues(alpha: 0.16),
-          ),
-        ],
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  strings.createRoute,
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-              ),
-              Text(
-                '${planner.points.length} ${strings.pointsShort}',
-                style: TextStyle(
-                  color: scheme.onSurfaceVariant,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const SizedBox(width: 9),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                decoration: BoxDecoration(
-                  color: scheme.primaryContainer,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  'v${MapConfig.appVersion}',
-                  style: TextStyle(
-                    color: scheme.onPrimaryContainer,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
+    return LayoutBuilder(
+      builder: (context, constraints) => ConstrainedBox(
+        // Keep a usable part of the map visible even with a selected waypoint,
+        // elevation data and enlarged text. Short cards retain their natural height.
+        constraints: BoxConstraints(maxHeight: constraints.maxHeight * 0.68),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 15),
+          decoration: BoxDecoration(
+            color: scheme.surface.withValues(alpha: 0.97),
+            borderRadius: BorderRadius.circular(26),
+            boxShadow: [
+              BoxShadow(
+                blurRadius: 28,
+                offset: const Offset(0, 12),
+                color: Colors.black.withValues(alpha: 0.16),
               ),
             ],
           ),
-          const SizedBox(height: 5),
-          Text(
-            planner.points.isEmpty
-                ? strings.tapMapHint
-                : strings.tapMapContinue,
-            style: TextStyle(
-              color: scheme.onSurfaceVariant,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          if (planner.points.length >= 2) ...[
-            const SizedBox(height: 6),
-            Row(
+          child: SingleChildScrollView(
+            key: const ValueKey('planner-card-scroll'),
+            primary: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Icon(
-                  routeSelected
-                      ? Icons.edit_road_rounded
-                      : Icons.gesture_rounded,
-                  size: 15,
-                  color: routeSelected
-                      ? scheme.primary
-                      : scheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    draggingFeature
-                        ? strings.routeDragActive
-                        : routeSelected
-                        ? strings.routeEditActive
-                        : strings.routeEditHint,
-                    style: TextStyle(
-                      color: routeSelected
-                          ? scheme.primary
-                          : scheme.onSurfaceVariant,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        strings.createRoute,
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
                     ),
-                  ),
-                ),
-              ],
-            ),
-          ],
-          if (selectedWaypointIndex != null) ...[
-            const SizedBox(height: 9),
-            Container(
-              padding: const EdgeInsets.fromLTRB(11, 7, 7, 7),
-              decoration: BoxDecoration(
-                color: scheme.primaryContainer.withValues(alpha: 0.72),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.place_rounded,
-                    size: 17,
-                    color: scheme.onPrimaryContainer,
-                  ),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      '${strings.waypointSelected} #${selectedWaypointIndex! + 1}',
+                    Text(
+                      '${planner.points.length} ${strings.pointsShort}',
                       style: TextStyle(
-                        color: scheme.onPrimaryContainer,
+                        color: scheme.onSurfaceVariant,
                         fontSize: 12,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
+                    const SizedBox(width: 9),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.primaryContainer,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        'v${MapConfig.appVersion}',
+                        style: TextStyle(
+                          color: scheme.onPrimaryContainer,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  planner.points.isEmpty
+                      ? strings.tapMapHint
+                      : strings.tapMapContinue,
+                  style: TextStyle(
+                    color: scheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w500,
                   ),
-                  TextButton.icon(
-                    onPressed: onRemoveWaypoint,
-                    icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                    label: Text(strings.removeWaypoint),
+                ),
+                if (planner.points.length >= 2) ...[
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Icon(
+                        routeSelected
+                            ? Icons.edit_road_rounded
+                            : Icons.gesture_rounded,
+                        size: 15,
+                        color: routeSelected
+                            ? scheme.primary
+                            : scheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          draggingFeature
+                              ? strings.routeDragActive
+                              : routeSelected
+                              ? strings.routeEditActive
+                              : strings.routeEditHint,
+                          style: TextStyle(
+                            color: routeSelected
+                                ? scheme.primary
+                                : scheme.onSurfaceVariant,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
-              ),
-            ),
-          ],
-          const SizedBox(height: 12),
-          SizedBox(
-            height: 38,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              children: [
-                for (final profile in RouteProfile.values)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 7),
-                    child: ChoiceChip(
-                      selected: planner.profile == profile,
-                      label: Text(_profileLabel(strings, profile)),
-                      onSelected: (_) => onProfileChanged(profile),
-                      visualDensity: VisualDensity.compact,
+                if (selectedWaypointIndex != null) ...[
+                  const SizedBox(height: 9),
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(11, 7, 7, 7),
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer.withValues(alpha: 0.72),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.place_rounded,
+                              size: 17,
+                              color: scheme.onPrimaryContainer,
+                            ),
+                            const SizedBox(width: 7),
+                            Expanded(
+                              child: Text(
+                                '${strings.waypointSelected} #${selectedWaypointIndex! + 1}',
+                                style: TextStyle(
+                                  color: scheme.onPrimaryContainer,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                            TextButton.icon(
+                              onPressed: onRemoveWaypoint,
+                              icon: const Icon(
+                                Icons.delete_outline_rounded,
+                                size: 18,
+                              ),
+                              label: Text(strings.removeWaypoint),
+                            ),
+                          ],
+                        ),
+                        WaypointReorderActions(
+                          strings: strings,
+                          onMoveEarlier: onMoveEarlier,
+                          onMoveLater: onMoveLater,
+                        ),
+                      ],
                     ),
                   ),
+                ],
+                const SizedBox(height: 12),
+                SizedBox(
+                  height: 38,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      for (final profile in RouteProfile.values)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 7),
+                          child: ChoiceChip(
+                            selected: planner.profile == profile,
+                            label: Text(_profileLabel(strings, profile)),
+                            onSelected: (_) => onProfileChanged(profile),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _Metric(
+                        label: strings.distance,
+                        value: _formatDistance(planner.distanceMeters),
+                      ),
+                    ),
+                    Expanded(
+                      child: _Metric(
+                        label: strings.duration,
+                        value: _formatDuration(planner.estimatedDuration),
+                      ),
+                    ),
+                    Expanded(
+                      child: _Metric(
+                        label: strings.waypoints,
+                        value: planner.points.length.toString(),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                _RoutingStatus(strings: strings, planner: planner),
+                if (planner.points.length >= 2) ...[
+                  const SizedBox(height: 12),
+                  _ElevationPanel(strings: strings, planner: planner),
+                ],
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Icon(
+                      locationReady ? Icons.gps_fixed : Icons.gps_not_fixed,
+                      size: 17,
+                      color: locationReady
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        locationReady
+                            ? strings.locationReady
+                            : strings.locationWaiting,
+                        style: TextStyle(
+                          color: scheme.onSurfaceVariant,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    if (accuracy != null)
+                      Text(
+                        '±${accuracy.round()} m',
+                        style: TextStyle(
+                          color: scheme.onSurfaceVariant,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    if (heading != null) ...[
+                      const SizedBox(width: 9),
+                      Transform.rotate(
+                        angle: heading * 3.141592653589793 / 180,
+                        child: Icon(
+                          Icons.navigation_rounded,
+                          size: 17,
+                          color: scheme.primary,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 12),
+                OverflowBar(
+                  alignment: MainAxisAlignment.spaceBetween,
+                  overflowAlignment: OverflowBarAlignment.end,
+                  overflowSpacing: 4,
+                  children: [
+                    IconButton(
+                      tooltip: strings.importGpx,
+                      onPressed: onImport,
+                      icon: const Icon(Icons.file_open_outlined),
+                    ),
+                    if (planner.points.isNotEmpty)
+                      IconButton(
+                        tooltip: strings.clear,
+                        onPressed: onClear,
+                        icon: const Icon(Icons.delete_outline_rounded),
+                      ),
+                    if (planner.canSave)
+                      IconButton(
+                        tooltip: strings.shareGpx,
+                        onPressed: onShare,
+                        icon: const Icon(Icons.ios_share_rounded),
+                      ),
+                    if (planner.canSave)
+                      FilledButton.icon(
+                        onPressed: onSave,
+                        icon: const Icon(Icons.bookmark_add_outlined),
+                        label: Text(strings.saveRoute),
+                      )
+                    else
+                      OutlinedButton.icon(
+                        onPressed: onImport,
+                        icon: const Icon(Icons.upload_file_rounded),
+                        label: Text(strings.importGpx),
+                      ),
+                  ],
+                ),
               ],
             ),
           ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: _Metric(
-                  label: strings.distance,
-                  value: _formatDistance(planner.distanceMeters),
-                ),
-              ),
-              Expanded(
-                child: _Metric(
-                  label: strings.duration,
-                  value: _formatDuration(planner.estimatedDuration),
-                ),
-              ),
-              Expanded(
-                child: _Metric(
-                  label: strings.waypoints,
-                  value: planner.points.length.toString(),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          _RoutingStatus(strings: strings, planner: planner),
-          if (planner.points.length >= 2) ...[
-            const SizedBox(height: 12),
-            _ElevationPanel(strings: strings, planner: planner),
-          ],
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Icon(
-                locationReady ? Icons.gps_fixed : Icons.gps_not_fixed,
-                size: 17,
-                color: locationReady ? scheme.primary : scheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  locationReady
-                      ? strings.locationReady
-                      : strings.locationWaiting,
-                  style: TextStyle(
-                    color: scheme.onSurfaceVariant,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              if (accuracy != null)
-                Text(
-                  '±${accuracy.round()} m',
-                  style: TextStyle(
-                    color: scheme.onSurfaceVariant,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              if (heading != null) ...[
-                const SizedBox(width: 9),
-                Transform.rotate(
-                  angle: heading * 3.141592653589793 / 180,
-                  child: Icon(
-                    Icons.navigation_rounded,
-                    size: 17,
-                    color: scheme.primary,
-                  ),
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              IconButton(
-                tooltip: strings.importGpx,
-                onPressed: onImport,
-                icon: const Icon(Icons.file_open_outlined),
-              ),
-              if (planner.points.isNotEmpty)
-                IconButton(
-                  tooltip: strings.clear,
-                  onPressed: onClear,
-                  icon: const Icon(Icons.delete_outline_rounded),
-                ),
-              if (planner.canSave)
-                IconButton(
-                  tooltip: strings.shareGpx,
-                  onPressed: onShare,
-                  icon: const Icon(Icons.ios_share_rounded),
-                ),
-              const Spacer(),
-              if (planner.canSave)
-                FilledButton.icon(
-                  onPressed: onSave,
-                  icon: const Icon(Icons.bookmark_add_outlined),
-                  label: Text(strings.saveRoute),
-                )
-              else
-                OutlinedButton.icon(
-                  onPressed: onImport,
-                  icon: const Icon(Icons.upload_file_rounded),
-                  label: Text(strings.importGpx),
-                ),
-            ],
-          ),
-        ],
+        ),
       ),
     );
   }

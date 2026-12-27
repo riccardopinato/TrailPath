@@ -55,6 +55,18 @@ class RoutePlannerState {
       geometry.length >= 2 &&
       distanceMeters > 0;
 
+  /// Only adjacent intermediate waypoints of a manually edited route may move.
+  /// The start/finish anchors and imported GPX geometry are not reordered.
+  bool canReorderWaypoint(int index, int offset) =>
+      !isRouting &&
+      importedName == null &&
+      routingSource != 'gpx' &&
+      offset.abs() == 1 &&
+      index > 0 &&
+      index < points.length - 1 &&
+      index + offset > 0 &&
+      index + offset < points.length - 1;
+
   bool get hasElevation => elevationProfile.isAvailable;
 
   double get ascentMeters => elevationProfile.ascentMeters;
@@ -224,6 +236,25 @@ class RoutePlannerController extends Notifier<RoutePlannerState> {
     }
 
     _applyPoints(next);
+  }
+
+  bool reorderWaypoint(int index, int offset) {
+    if (!state.canReorderWaypoint(index, offset)) {
+      return false;
+    }
+
+    final next = [...state.points];
+    final target = index + offset;
+    final selected = next[index];
+    next[index] = next[target];
+    next[target] = selected;
+
+    _pushUndo();
+    _redoStack.clear();
+    // A changed itinerary order invalidates per-leg geometry and timing.
+    // Reuse the full planner routing path rather than repurposing old legs.
+    _applyPoints(next);
+    return true;
   }
 
   void insertPointAt(int index, GeoPoint point) {

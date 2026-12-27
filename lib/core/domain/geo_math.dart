@@ -267,6 +267,145 @@ List<GeoPoint> simplifyPolylineForDisplay(
   return List<GeoPoint>.unmodifiable(capped);
 }
 
+const _displayEarthRadiusMeters = 6378137.0;
+
+/// Strict-error, planner-only display simplification. Original geometry, user
+/// waypoints, recording, routing, navigation and export are not mutated.
+/// [maxPoints] is per rendered line (with shared endpoints), not an excuse to
+/// loosen tolerance or sample away bends. Complex sections keep original points.
+List<List<GeoPoint>> plannerDisplayPolylineChunks(
+  List<GeoPoint> points, {
+  List<GeoPoint> protectedPoints = const [],
+  double toleranceMeters = 1.5,
+  int maxPoints = 2200,
+}) {
+  if (!toleranceMeters.isFinite || toleranceMeters <= 0) {
+    throw ArgumentError.value(toleranceMeters, 'toleranceMeters');
+  }
+  if (maxPoints < 2) {
+    throw ArgumentError.value(maxPoints, 'maxPoints', 'Must be at least 2.');
+  }
+  if (points.length < 2) return const [];
+  // In release builds GeoPoint assertions are not enforced. Never send invalid
+  // coordinates or invent a partial route across invalid input to the renderer.
+  if (points.any(
+    (point) =>
+        !point.latitude.isFinite ||
+        !point.longitude.isFinite ||
+        point.latitude.abs() > 90 ||
+        point.longitude.abs() > 180,
+  )) {
+    return const [];
+  }
+  final protected = {
+    for (final point in protectedPoints) (point.latitude, point.longitude),
+  };
+  final result = <List<GeoPoint>>[];
+  var pending = <GeoPoint>[];
+  for (final raw in chunkRouteWaypoints(points, maxPointsPerChunk: maxPoints)) {
+    final simplified = _strictDisplayChunk(raw, protected, toleranceMeters);
+    if (pending.isEmpty) {
+      pending.addAll(simplified);
+    } else if (pending.length + simplified.length - 1 <= maxPoints) {
+      // The raw chunks overlap by exactly one original sample.
+      pending.addAll(simplified.skip(1));
+    } else {
+      result.add(List<GeoPoint>.unmodifiable(pending));
+      pending = [...simplified];
+    }
+  }
+  if (pending.isNotEmpty) result.add(List<GeoPoint>.unmodifiable(pending));
+  return List<List<GeoPoint>>.unmodifiable(result);
+}
+
+List<GeoPoint> _strictDisplayChunk(
+  List<GeoPoint> points,
+  Set<(double, double)> protected,
+  double toleranceMeters,
+) {
+  if (points.length <= 2) return points;
+  var minLongitude = points.first.longitude;
+  var maxLongitude = points.first.longitude;
+  for (final point in points) {
+    minLongitude = math.min(minLongitude, point.longitude);
+    maxLongitude = math.max(maxLongitude, point.longitude);
+    // Do not assume a wrapped or polar Mercator segment is an ordinary line.
+    if (point.latitude.abs() >= 85 || maxLongitude - minLongitude >= 180) {
+      return points;
+    }
+  }
+
+  // MapLibre uses EPSG:3857 Web Mercator. The error bound is in projected
+  // metres, not a physical or geodesic distance guarantee.
+  final projected = [
+    for (final point in points)
+      math.Point<double>(
+        _displayEarthRadiusMeters * _degreesToRadians(point.longitude),
+        _displayEarthRadiusMeters *
+            math.log(
+              math.tan(math.pi / 4 + _degreesToRadians(point.latitude) / 2),
+            ),
+      ),
+  ];
+  final anchors = [
+    0,
+    for (var index = 1; index < points.length - 1; index++)
+      if (protected.contains((points[index].latitude, points[index].longitude)))
+        index,
+    points.length - 1,
+  ];
+  final keep = List<bool>.filled(points.length, false);
+  for (final anchor in anchors) {
+    keep[anchor] = true;
+  }
+  final stack = <(int, int)>[
+    for (var index = 1; index < anchors.length; index++)
+      (anchors[index - 1], anchors[index]),
+  ];
+  final toleranceSquared = toleranceMeters * toleranceMeters;
+  // Bound worst-case RDP work. If the budget is exhausted, keep the entire
+  // original chunk, never silently weaken accuracy to meet a point limit.
+  var remainingProbes = points.length * 64;
+  while (stack.isNotEmpty) {
+    final (start, end) = stack.removeLast();
+    if (end - start <= 1) continue;
+    final a = projected[start];
+    final b = projected[end];
+    final dx = b.x - a.x;
+    final dy = b.y - a.y;
+    final lengthSquared = dx * dx + dy * dy;
+    var bestIndex = -1;
+    var bestDistanceSquared = toleranceSquared;
+    for (var index = start + 1; index < end; index++) {
+      if (--remainingProbes < 0) return points;
+      final p = projected[index];
+      final t = lengthSquared == 0
+          ? 0.0
+          : (((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSquared).clamp(
+              0.0,
+              1.0,
+            );
+      final x = p.x - (a.x + dx * t);
+      final y = p.y - (a.y + dy * t);
+      final distanceSquared = x * x + y * y;
+      if (distanceSquared > bestDistanceSquared) {
+        bestIndex = index;
+        bestDistanceSquared = distanceSquared;
+      }
+    }
+    if (bestIndex >= 0) {
+      keep[bestIndex] = true;
+      stack
+        ..add((start, bestIndex))
+        ..add((bestIndex, end));
+    }
+  }
+  return [
+    for (var index = 0; index < points.length; index++)
+      if (keep[index]) points[index],
+  ];
+}
+
 List<GeoPoint> _douglasPeucker(List<GeoPoint> points, double toleranceMeters) {
   final keep = List<bool>.filled(points.length, false)
     ..first = true

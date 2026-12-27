@@ -8,8 +8,10 @@ import 'package:trail_path/core/config/map_config.dart';
 import 'package:trail_path/core/domain/collection_sampling.dart';
 import 'package:trail_path/core/domain/geo_math.dart';
 import 'package:trail_path/core/domain/models.dart';
+import 'package:trail_path/core/localization/app_localizations.dart';
 import 'package:trail_path/core/services/planner_service_providers.dart';
 import 'package:trail_path/features/planner/application/route_planner_controller.dart';
+import 'package:trail_path/features/planner/presentation/waypoint_reorder_actions.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -100,33 +102,46 @@ class _PreviewScreenState extends ConsumerState<_PreviewScreen> {
       return;
     }
 
-    final displayGeometry = simplifyPolylineForDisplay(
-      planner.geometry,
-      toleranceMeters: 1.5,
-      maxPoints: 2200,
-    );
-    final routeGeometry = displayGeometry
-        .map((point) => LatLng(point.latitude, point.longitude))
-        .toList(growable: false);
+    final routeGeometries =
+        plannerDisplayPolylineChunks(
+              planner.geometry,
+              protectedPoints: planner.points,
+              toleranceMeters: 1.5,
+              maxPoints: 2200,
+            )
+            .map(
+              (chunk) => chunk
+                  .map((point) => LatLng(point.latitude, point.longitude))
+                  .toList(growable: false),
+            )
+            .toList(growable: false);
 
-    final routeOptions = routeGeometry.length >= 2
-        ? <LineOptions>[
-            LineOptions(
-              geometry: routeGeometry,
-              lineColor: _routeSelected ? '#1976D2' : '#FFFFFF',
-              lineWidth: _routeSelected ? 10 : 8,
-              lineOpacity: _routeSelected ? 0.82 : 0.92,
-              lineJoin: 'round',
-            ),
-            LineOptions(
-              geometry: routeGeometry,
-              lineColor: '#2E7D32',
-              lineWidth: 5,
-              lineOpacity: 0.98,
-              lineJoin: 'round',
-            ),
-          ]
-        : const <LineOptions>[];
+    final routeOptions = <LineOptions>[
+      // All casings first, then all route strokes, so a chunk seam does not
+      // place a casing over the preceding route stroke.
+      for (final geometry in routeGeometries)
+        LineOptions(
+          geometry: geometry,
+          lineColor: _routeSelected ? '#1976D2' : '#FFFFFF',
+          lineWidth: _routeSelected ? 10 : 8,
+          lineOpacity: _routeSelected ? 0.82 : 0.92,
+          lineJoin: 'round',
+        ),
+      for (final geometry in routeGeometries)
+        LineOptions(
+          geometry: geometry,
+          lineColor: '#2E7D32',
+          lineWidth: 5,
+          lineOpacity: 0.98,
+          lineJoin: 'round',
+        ),
+    ];
+    final routeData = <Map<String, dynamic>>[
+      for (final _ in routeGeometries)
+        const <String, dynamic>{'kind': 'route', 'role': 'casing'},
+      for (final _ in routeGeometries)
+        const <String, dynamic>{'kind': 'route', 'role': 'route'},
+    ];
 
     final routeLinesCurrent =
         _routeLines.length == routeOptions.length &&
@@ -144,10 +159,7 @@ class _PreviewScreenState extends ConsumerState<_PreviewScreen> {
       }
       _routeLines = routeOptions.isEmpty
           ? const []
-          : await map.addLines(routeOptions, const [
-              <String, dynamic>{'kind': 'route', 'role': 'casing'},
-              <String, dynamic>{'kind': 'route', 'role': 'route'},
-            ]);
+          : await map.addLines(routeOptions, routeData);
     }
 
     final waypointOptions = <CircleOptions>[
@@ -420,6 +432,29 @@ class _PreviewScreenState extends ConsumerState<_PreviewScreen> {
     ref.read(routePlannerProvider.notifier).removePoint(index);
   }
 
+  void _reorderSelectedWaypoint(int offset) {
+    final index = _selectedWaypointIndex;
+    if (index == null || _draggingFeature || _traceMode) {
+      return;
+    }
+    if (ref
+        .read(routePlannerProvider.notifier)
+        .reorderWaypoint(index, offset)) {
+      setState(() => _selectedWaypointIndex = index + offset);
+      _scheduleMapSync(ref.read(routePlannerProvider));
+    }
+  }
+
+  void _undo() {
+    setState(() => _selectedWaypointIndex = null);
+    ref.read(routePlannerProvider.notifier).undo();
+  }
+
+  void _redo() {
+    setState(() => _selectedWaypointIndex = null);
+    ref.read(routePlannerProvider.notifier).redo();
+  }
+
   Future<void> _searchPlaces() async {
     final query = _searchController.text.trim();
     if (query.length < 2 || _searchBusy) {
@@ -660,11 +695,25 @@ class _PreviewScreenState extends ConsumerState<_PreviewScreen> {
       onAddSearchWaypoint: _addSearchResultAsWaypoint,
       onToggleTrace: _toggleTraceMode,
       onProfileChanged: controller.setProfile,
-      onUndo: planner.canUndo ? controller.undo : null,
-      onRedo: planner.canRedo ? controller.redo : null,
+      onUndo: planner.canUndo ? _undo : null,
+      onRedo: planner.canRedo ? _redo : null,
       onRemoveWaypoint: _selectedWaypointIndex == null
           ? null
           : _removeSelectedWaypoint,
+      onMoveEarlier:
+          !_draggingFeature &&
+              !_traceMode &&
+              _selectedWaypointIndex != null &&
+              planner.canReorderWaypoint(_selectedWaypointIndex!, -1)
+          ? () => _reorderSelectedWaypoint(-1)
+          : null,
+      onMoveLater:
+          !_draggingFeature &&
+              !_traceMode &&
+              _selectedWaypointIndex != null &&
+              planner.canReorderWaypoint(_selectedWaypointIndex!, 1)
+          ? () => _reorderSelectedWaypoint(1)
+          : null,
       onClear: planner.points.isEmpty
           ? null
           : () {
@@ -817,6 +866,8 @@ class _PlannerPanel extends StatelessWidget {
     required this.onUndo,
     required this.onRedo,
     required this.onRemoveWaypoint,
+    required this.onMoveEarlier,
+    required this.onMoveLater,
     required this.onClear,
   });
 
@@ -838,6 +889,8 @@ class _PlannerPanel extends StatelessWidget {
   final VoidCallback? onUndo;
   final VoidCallback? onRedo;
   final VoidCallback? onRemoveWaypoint;
+  final VoidCallback? onMoveEarlier;
+  final VoidCallback? onMoveLater;
   final VoidCallback? onClear;
 
   @override
@@ -1011,6 +1064,11 @@ class _PlannerPanel extends StatelessWidget {
               onPressed: onRemoveWaypoint,
               icon: const Icon(Icons.delete_outline_rounded),
               label: Text('Rimuovi waypoint ${selectedWaypointIndex! + 1}'),
+            ),
+            WaypointReorderActions(
+              strings: const AppLocalizations(Locale('it')),
+              onMoveEarlier: onMoveEarlier,
+              onMoveLater: onMoveLater,
             ),
           ],
           const SizedBox(height: 12),

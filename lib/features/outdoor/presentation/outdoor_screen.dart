@@ -261,7 +261,7 @@ class _OutdoorScreenState extends ConsumerState<OutdoorScreen>
             FutureBuilder<SafetySnapshot>(
               future: _safetyFuture,
               builder: (context, snapshot) {
-                return _SafetyCard(
+                return SafetyCheckCard(
                   strings: strings,
                   snapshot: snapshot.data,
                   loading: snapshot.connectionState != ConnectionState.done,
@@ -428,8 +428,10 @@ class _BackToCarCard extends StatelessWidget {
   }
 }
 
-class _SafetyCard extends StatelessWidget {
-  const _SafetyCard({
+/// Read-only presentation of the current diagnostics; never a safety verdict.
+class SafetyCheckCard extends StatelessWidget {
+  const SafetyCheckCard({
+    super.key,
     required this.strings,
     required this.snapshot,
     required this.loading,
@@ -467,6 +469,68 @@ class _SafetyCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final data = snapshot;
+    final chips = data == null
+        ? const <_StatusChip>[]
+        : [
+            _StatusChip(
+              key: const ValueKey('safety-battery'),
+              label: data.batteryPercent < 0
+                  ? '${strings.battery}: ${strings.safetyUnknown}'
+                  : '${strings.battery}: ${data.batteryPercent}%',
+              ok: data.batteryPercent < 0 ? null : data.batteryPercent >= 20,
+            ),
+            _StatusChip(
+              key: const ValueKey('safety-location-services'),
+              label:
+                  '${strings.locationServices}: ${switch (data.locationServiceEnabled) {
+                    true => strings.safetyLocationOn,
+                    false => strings.safetyLocationOff,
+                    null => strings.safetyUnknown,
+                  }}',
+              ok: data.locationServiceEnabled,
+            ),
+            _StatusChip(
+              key: const ValueKey('safety-gps-permission'),
+              label:
+                  '${strings.gpsPermission}: ${data.locationPermission == PermissionHealth.granted ? strings.safetyGrantedForeground : _permissionLabel(data.locationPermission)}',
+              ok: _permissionOk(data.locationPermission),
+            ),
+            _StatusChip(
+              key: const ValueKey('safety-notifications'),
+              label:
+                  '${strings.safetyNotifications}: ${_permissionLabel(data.notificationPermission)}',
+              ok: _permissionOk(data.notificationPermission),
+            ),
+            _StatusChip(
+              key: const ValueKey('safety-offline'),
+              label:
+                  '${strings.offlineMap}: ${switch (data.isOfflineMapAvailable) {
+                    true => strings.safetyOfflineDownloaded,
+                    false => strings.safetyOfflineNone,
+                    null => strings.safetyOfflineUnknown,
+                  }}',
+              // A complete downloaded region may be elsewhere. This check has
+              // no geographic coverage proof and can never be favorable.
+              ok: data.isOfflineMapAvailable == false ? false : null,
+            ),
+            _StatusChip(
+              key: const ValueKey('safety-power-save'),
+              label:
+                  '${strings.systemBatterySaver}: ${switch (data.isPowerSaveMode) {
+                    true => strings.safetySaverOn,
+                    false => strings.safetySaverOff,
+                    null => strings.safetyUnknown,
+                  }}',
+              ok: switch (data.isPowerSaveMode) {
+                true => false,
+                false => true,
+                null => null,
+              },
+              warningWhenFalse: true,
+            ),
+          ];
+    final attention = chips.where((chip) => chip.ok == false).length;
+    final uncertain = chips.where((chip) => chip.ok == null).length;
 
     return _OutdoorCard(
       icon: Icons.health_and_safety_outlined,
@@ -493,63 +557,19 @@ class _SafetyCard extends StatelessWidget {
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    _StatusChip(
-                      icon: Icons.battery_5_bar_rounded,
-                      label: data.batteryPercent < 0
-                          ? '${strings.battery}: ${strings.safetyUnknown}'
-                          : '${strings.battery}: ${data.batteryPercent}%',
-                      ok: data.batteryPercent < 0
-                          ? null
-                          : data.batteryPercent >= 20,
-                    ),
-                    _StatusChip(
-                      icon: Icons.location_on_outlined,
-                      label: data.locationServiceEnabled == null
-                          ? '${strings.locationServices}: ${strings.safetyUnknown}'
-                          : strings.locationServices,
-                      ok: data.locationServiceEnabled,
-                    ),
-                    _StatusChip(
-                      icon: Icons.admin_panel_settings_outlined,
-                      label:
-                          '${strings.gpsPermission}: '
-                          '${_permissionLabel(data.locationPermission)}',
-                      ok: _permissionOk(data.locationPermission),
-                    ),
-                    _StatusChip(
-                      icon: Icons.notifications_outlined,
-                      label:
-                          '${strings.safetyNotifications}: '
-                          '${_permissionLabel(data.notificationPermission)}',
-                      ok: _permissionOk(data.notificationPermission),
-                    ),
-                    _StatusChip(
-                      icon: Icons.map_outlined,
-                      label: data.isOfflineMapAvailable == null
-                          ? '${strings.offlineMap}: ${strings.safetyUnknown}'
-                          : strings.offlineMap,
-                      ok: data.isOfflineMapAvailable,
-                    ),
-                    _StatusChip(
-                      icon: Icons.battery_saver_outlined,
-                      label: data.isPowerSaveMode == null
-                          ? '${strings.systemBatterySaver}: ${strings.safetyUnknown}'
-                          : strings.systemBatterySaver,
-                      ok: switch (data.isPowerSaveMode) {
-                        true => false,
-                        false => true,
-                        null => null,
-                      },
-                      warningWhenFalse: true,
-                    ),
-                  ],
+                Text(
+                  strings.safetyObservationSummary(attention, uncertain),
+                  key: const ValueKey('safety-observation-summary'),
+                  style: Theme.of(context).textTheme.titleSmall,
                 ),
                 const SizedBox(height: 8),
-                Text(strings.safetyForegroundHint),
+                Text(
+                  strings.safetyForegroundHint,
+                  key: const ValueKey('safety-disclaimer'),
+                ),
+                const SizedBox(height: 12),
+                Wrap(spacing: 8, runSpacing: 8, children: chips),
+                const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
                   children: [
@@ -675,13 +695,12 @@ class _OutdoorCard extends StatelessWidget {
 
 class _StatusChip extends StatelessWidget {
   const _StatusChip({
-    required this.icon,
+    super.key,
     required this.label,
     required this.ok,
     this.warningWhenFalse = false,
   });
 
-  final IconData icon;
   final String label;
   final bool? ok;
   final bool warningWhenFalse;
@@ -704,32 +723,44 @@ class _StatusChip extends StatelessWidget {
         ? scheme.onTertiaryContainer
         : scheme.onErrorContainer;
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            ok == true ? Icons.check_circle_outline_rounded : icon,
-            size: 16,
-            color: foreground,
-          ),
-          const SizedBox(width: 6),
-          Flexible(
-            child: Text(
-              label,
-              style: TextStyle(
-                color: foreground,
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
+    return Semantics(
+      container: true,
+      label: label,
+      excludeSemantics: true,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: background,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              switch (ok) {
+                true => Icons.check_circle_outline_rounded,
+                false =>
+                  warningWhenFalse
+                      ? Icons.warning_amber_rounded
+                      : Icons.error_outline_rounded,
+                null => Icons.help_outline_rounded,
+              },
+              size: 16,
+              color: foreground,
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                style: TextStyle(
+                  color: foreground,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trail_path/core/domain/geo_math.dart';
 import 'package:trail_path/core/domain/models.dart';
@@ -143,4 +145,175 @@ void main() {
     expect(near, lessThan(60));
     expect(far, greaterThan(60));
   });
+  test('planner display keeps every bend when a strict limit needs chunks', () {
+    final points = <GeoPoint>[
+      for (var index = 0; index < 65; index++)
+        GeoPoint(
+          latitude: 45 + (index.isEven ? 0 : 0.001),
+          longitude: 11 + index * 0.0001,
+        ),
+    ];
+    final before = List<GeoPoint>.of(points);
+    final chunks = plannerDisplayPolylineChunks(
+      points,
+      toleranceMeters: 1.5,
+      maxPoints: 8,
+    );
+    expect(chunks.length, greaterThan(1));
+    expect(chunks.every((chunk) => chunk.length <= 8), isTrue);
+    for (var index = 1; index < chunks.length; index++) {
+      expect(chunks[index].first, same(chunks[index - 1].last));
+    }
+    final reconstructed = [
+      ...chunks.first,
+      for (final chunk in chunks.skip(1)) ...chunk.skip(1),
+    ];
+    expect(reconstructed, orderedEquals(points));
+    expect(points, orderedEquals(before));
+    expect(() => chunks.first.add(points.first), throwsUnsupportedError);
+    expect(() => chunks.add(points), throwsUnsupportedError);
+  });
+
+  test(
+    'planner display respects metre tolerance and preserves original anchors',
+    () {
+      final points = [
+        for (var index = 0; index < 121; index++)
+          GeoPoint(
+            latitude: 45 + math.sin(index / 10) * 0.00002,
+            longitude: 11 + index * 0.00001,
+            timestamp: DateTime.utc(2026, 12, 26).add(Duration(seconds: index)),
+          ),
+      ];
+      final anchor = points[60];
+      final chunks = plannerDisplayPolylineChunks(
+        points,
+        protectedPoints: [anchor.copyWith()],
+        toleranceMeters: 1.5,
+        maxPoints: 32,
+      );
+      final simplified = [
+        ...chunks.first,
+        for (final chunk in chunks.skip(1)) ...chunk.skip(1),
+      ];
+      expect(simplified.length, lessThan(points.length));
+      expect(simplified.first, same(points.first));
+      expect(simplified.last, same(points.last));
+      expect(simplified.any((point) => identical(point, anchor)), isTrue);
+      // Compare every omitted original sample to its own retained bounding
+      // segment, not to an unrelated nearby leg of a looping route.
+      var start = 0;
+      for (final endPoint in simplified.skip(1)) {
+        final end = points.indexOf(endPoint, start + 1);
+        expect(end, greaterThan(start));
+        for (var index = start; index <= end; index++) {
+          expect(
+            _mercatorSegmentDistance(points[index], points[start], points[end]),
+            lessThanOrEqualTo(1.50001),
+          );
+        }
+        start = end;
+      }
+      expect(start, points.length - 1);
+    },
+  );
+
+  test('planner display enforces the EPSG:3857 tolerance boundary', () {
+    const radius = 6378137.0;
+    GeoPoint offset(double metres) => GeoPoint(
+      latitude:
+          (2 * math.atan(math.exp(metres / radius)) - math.pi / 2) *
+          180 /
+          math.pi,
+      longitude: 0.001,
+    );
+    const first = GeoPoint(latitude: 0, longitude: 0);
+    const last = GeoPoint(latitude: 0, longitude: 0.002);
+    final below = offset(1.4995);
+    final above = offset(1.5008);
+    expect(plannerDisplayPolylineChunks([first, below, last]).single, [
+      first,
+      last,
+    ]);
+    expect(plannerDisplayPolylineChunks([first, above, last]).single, [
+      first,
+      above,
+      last,
+    ]);
+  });
+
+  test('planner display preserves original wrapped or polar paths', () {
+    for (final points in [
+      const [
+        GeoPoint(latitude: 0, longitude: 179.9),
+        GeoPoint(latitude: 0, longitude: 0),
+        GeoPoint(latitude: 0, longitude: -179.9),
+      ],
+      const [
+        GeoPoint(latitude: 84.9, longitude: 0),
+        GeoPoint(latitude: 85.1, longitude: 0.01),
+        GeoPoint(latitude: 84.9, longitude: 0.02),
+      ],
+    ]) {
+      final chunks = plannerDisplayPolylineChunks(points);
+      expect(chunks, hasLength(1));
+      expect(chunks.single, orderedEquals(points));
+    }
+  });
+
+  test('planner display rejects nonfinite inputs and does not invent routes', () {
+    const points = [
+      GeoPoint(latitude: 45, longitude: 11),
+      GeoPoint(latitude: 45, longitude: 11.01),
+    ];
+    for (final tolerance in [double.nan, double.infinity, 0.0, -1.0]) {
+      expect(
+        () => plannerDisplayPolylineChunks(points, toleranceMeters: tolerance),
+        throwsArgumentError,
+      );
+    }
+    expect(
+      () => plannerDisplayPolylineChunks(points, maxPoints: 1),
+      throwsArgumentError,
+    );
+    expect(plannerDisplayPolylineChunks(const []), isEmpty);
+    expect(plannerDisplayPolylineChunks([points.first]), isEmpty);
+    // Simulates coordinates received in a release build without model asserts.
+    expect(
+      plannerDisplayPolylineChunks([points.first, const _NonFinitePoint()]),
+      isEmpty,
+    );
+  });
+}
+
+class _NonFinitePoint extends GeoPoint {
+  const _NonFinitePoint() : super(latitude: 0, longitude: 0);
+
+  @override
+  double get latitude => double.nan;
+}
+
+double _mercatorSegmentDistance(GeoPoint p, GeoPoint a, GeoPoint b) {
+  const radius = 6378137.0;
+  math.Point<double> project(GeoPoint point) {
+    final phi = point.latitude * math.pi / 180;
+    return math.Point<double>(
+      radius * point.longitude * math.pi / 180,
+      radius * math.log(math.tan(math.pi / 4 + phi / 2)),
+    );
+  }
+
+  final ap = project(a);
+  final bp = project(b);
+  final pp = project(p);
+  final dx = bp.x - ap.x;
+  final dy = bp.y - ap.y;
+  final denominator = dx * dx + dy * dy;
+  final t = denominator == 0
+      ? 0.0
+      : (((pp.x - ap.x) * dx + (pp.y - ap.y) * dy) / denominator).clamp(
+          0.0,
+          1.0,
+        );
+  return pp.distanceTo(math.Point<double>(ap.x + dx * t, ap.y + dy * t));
 }

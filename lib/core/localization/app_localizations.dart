@@ -90,6 +90,8 @@ class AppLocalizations {
   String get routePressTooFar => _value('routePressTooFar');
   String get waypointSelected => _value('waypointSelected');
   String get removeWaypoint => _value('removeWaypoint');
+  String get moveWaypointEarlier => _value('moveWaypointEarlier');
+  String get moveWaypointLater => _value('moveWaypointLater');
   String get elevationProfile => _value('elevationProfile');
   String get elevation => _value('elevation');
   String get descent => _value('descent');
@@ -166,6 +168,18 @@ class AppLocalizations {
   String get battery => _value('battery');
   String get systemBatterySaver => _value('systemBatterySaver');
   String get gpsPermission => _value('gpsPermission');
+  String get safetyLocationOn => _value('safetyLocationOn');
+  String get safetyLocationOff => _value('safetyLocationOff');
+  String get safetyOfflineDownloaded => _value('safetyOfflineDownloaded');
+  String get safetyOfflineNone => _value('safetyOfflineNone');
+  String get safetyOfflineUnknown => _value('safetyOfflineUnknown');
+  String get safetySaverOn => _value('safetySaverOn');
+  String get safetySaverOff => _value('safetySaverOff');
+  String get safetyGrantedForeground => _value('safetyGrantedForeground');
+  String safetyObservationSummary(int attention, int uncertain) =>
+      _value('safetyObservationSummary')
+          .replaceAll('{attention}', '$attention')
+          .replaceAll('{uncertain}', '$uncertain');
   String get safetyGranted => _value('safetyGranted');
   String get safetyDenied => _value('safetyDenied');
   String get safetyPermanentlyDenied => _value('safetyPermanentlyDenied');
@@ -201,6 +215,16 @@ class AppLocalizations {
 
   static const Map<String, Map<String, String>> _values = {
     'it': {
+      'safetyLocationOn': 'Attivi',
+      'safetyLocationOff': 'Disattivati',
+      'safetyOfflineDownloaded':
+          'Almeno una regione scaricata; copertura del percorso non verificata',
+      'safetyOfflineNone': 'Nessuna regione completa; copertura non verificata',
+      'safetyOfflineUnknown': 'Scaricamento e copertura non verificati',
+      'safetySaverOn': 'Attivo (può limitare il GPS)',
+      'safetySaverOff': 'Disattivato',
+      'safetyGrantedForeground': 'Consentito durante l’uso dell’app',
+      'safetyObservationSummary': 'Ultima verifica: {attention} da controllare · {uncertain} non verificati',
       'safetyGranted': 'Consentito',
       'safetyDenied': 'Negato',
       'safetyPermanentlyDenied': 'Negato permanentemente',
@@ -284,6 +308,8 @@ class AppLocalizations {
       'routePressTooFar': 'Tieni premuto più vicino alla linea del percorso.',
       'waypointSelected': 'Punto selezionato',
       'removeWaypoint': 'Rimuovi',
+      'moveWaypointEarlier': 'Sposta tappa prima',
+      'moveWaypointLater': 'Sposta tappa dopo',
       'elevationProfile': 'Profilo altimetrico',
       'elevation': 'Quota',
       'descent': 'Discesa',
@@ -378,6 +404,17 @@ class AppLocalizations {
       'gpsEvery': 'Aggiornamento GPS ogni',
     },
     'en': {
+      'safetyLocationOn': 'Enabled',
+      'safetyLocationOff': 'Disabled',
+      'safetyOfflineDownloaded':
+          'At least one region downloaded; route coverage not verified',
+      'safetyOfflineNone': 'No complete region; coverage not verified',
+      'safetyOfflineUnknown': 'Download and coverage not verified',
+      'safetySaverOn': 'On (may limit GPS)',
+      'safetySaverOff': 'Off',
+      'safetyGrantedForeground': 'Granted while using the app',
+      'safetyObservationSummary':
+          'Last check: {attention} to review · {uncertain} not verified',
       'safetyGranted': 'Granted',
       'safetyDenied': 'Denied',
       'safetyPermanentlyDenied': 'Permanently denied',
@@ -462,6 +499,8 @@ class AppLocalizations {
       'routePressTooFar': 'Long-press closer to the route line.',
       'waypointSelected': 'Selected point',
       'removeWaypoint': 'Remove',
+      'moveWaypointEarlier': 'Move waypoint earlier',
+      'moveWaypointLater': 'Move waypoint later',
       'elevationProfile': 'Elevation profile',
       'elevation': 'Elevation',
       'descent': 'Descent',
@@ -555,6 +594,16 @@ class AppLocalizations {
       'gpsEvery': 'GPS update every',
     },
     'es': {
+      'safetyLocationOn': 'Activos',
+      'safetyLocationOff': 'Desactivados',
+      'safetyOfflineDownloaded':
+          'Al menos una región descargada; cobertura de la ruta no verificada',
+      'safetyOfflineNone': 'Ninguna región completa; cobertura no verificada',
+      'safetyOfflineUnknown': 'Descarga y cobertura no verificadas',
+      'safetySaverOn': 'Activo (puede limitar el GPS)',
+      'safetySaverOff': 'Desactivado',
+      'safetyGrantedForeground': 'Permitido mientras se usa la aplicación',
+      'safetyObservationSummary': 'Última comprobación: {attention} por revisar · {uncertain} sin verificar',
       'safetyGranted': 'Permitido',
       'safetyDenied': 'Denegado',
       'safetyPermanentlyDenied': 'Denegado permanentemente',
@@ -639,6 +688,8 @@ class AppLocalizations {
       'routePressTooFar': 'Mantén pulsado más cerca de la línea del recorrido.',
       'waypointSelected': 'Punto seleccionado',
       'removeWaypoint': 'Quitar',
+      'moveWaypointEarlier': 'Mover punto antes',
+      'moveWaypointLater': 'Mover punto después',
       'elevationProfile': 'Perfil de elevación',
       'elevation': 'Altitud',
       'descent': 'Descenso',
@@ -734,6 +785,16 @@ class AppLocalizations {
       'gpsEvery': 'Actualización GPS cada',
     },
     'fr': {
+      'safetyLocationOn': 'Activés',
+      'safetyLocationOff': 'Désactivés',
+      'safetyOfflineDownloaded': 'Au moins une région téléchargée ; couverture du parcours non vérifiée',
+      'safetyOfflineNone': 'Aucune région complète ; couverture non vérifiée',
+      'safetyOfflineUnknown': 'Téléchargement et couverture non vérifiés',
+      'safetySaverOn': 'Activé (peut limiter le GPS)',
+      'safetySaverOff': 'Désactivé',
+      'safetyGrantedForeground':
+          'Autorisé pendant l’utilisation de l’application',
+      'safetyObservationSummary': 'Dernière vérification : {attention} à contrôler · {uncertain} non vérifiés',
       'safetyGranted': 'Autorisé',
       'safetyDenied': 'Refusé',
       'safetyPermanentlyDenied': 'Refusé définitivement',
@@ -818,6 +879,8 @@ class AppLocalizations {
           'Effectuez un appui long plus près de la ligne du parcours.',
       'waypointSelected': 'Point sélectionné',
       'removeWaypoint': 'Retirer',
+      'moveWaypointEarlier': 'Déplacer le point avant',
+      'moveWaypointLater': 'Déplacer le point après',
       'elevationProfile': 'Profil altimétrique',
       'elevation': 'Altitude',
       'descent': 'Descente',
@@ -914,6 +977,15 @@ class AppLocalizations {
       'gpsEvery': 'Mise à jour GPS toutes les',
     },
     'pt': {
+      'safetyLocationOn': 'Ativos',
+      'safetyLocationOff': 'Desativados',
+      'safetyOfflineDownloaded': 'Pelo menos uma região descarregada; cobertura do trajeto não verificada',
+      'safetyOfflineNone': 'Nenhuma região completa; cobertura não verificada',
+      'safetyOfflineUnknown': 'Transferência e cobertura não verificadas',
+      'safetySaverOn': 'Ativo (pode limitar o GPS)',
+      'safetySaverOff': 'Desativado',
+      'safetyGrantedForeground': 'Permitido durante a utilização da aplicação',
+      'safetyObservationSummary': 'Última verificação: {attention} a verificar · {uncertain} não verificados',
       'safetyGranted': 'Permitido',
       'safetyDenied': 'Negado',
       'safetyPermanentlyDenied': 'Negado permanentemente',
@@ -998,6 +1070,8 @@ class AppLocalizations {
       'routePressTooFar': 'Mantenha premido mais perto da linha do percurso.',
       'waypointSelected': 'Ponto selecionado',
       'removeWaypoint': 'Remover',
+      'moveWaypointEarlier': 'Mover ponto para antes',
+      'moveWaypointLater': 'Mover ponto para depois',
       'elevationProfile': 'Perfil de elevação',
       'elevation': 'Altitude',
       'descent': 'Descida',
