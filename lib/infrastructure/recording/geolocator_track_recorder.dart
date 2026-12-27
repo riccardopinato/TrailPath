@@ -8,12 +8,32 @@ import 'package:trail_path/core/domain/models.dart';
 import 'package:trail_path/core/services/service_contracts.dart';
 
 class GeolocatorTrackRecorder implements TrackRecorder {
-  GeolocatorTrackRecorder();
+  GeolocatorTrackRecorder({
+    Future<bool> Function()? isLocationServiceEnabled,
+    Future<LocationPermission> Function()? checkPermission,
+    Future<LocationPermission> Function()? requestPermission,
+    Stream<Position> Function(LocationSettings)? positionStream,
+  }) : _isLocationServiceEnabled =
+           isLocationServiceEnabled ?? Geolocator.isLocationServiceEnabled,
+       _checkPermission = checkPermission ?? Geolocator.checkPermission,
+       _requestPermission = requestPermission ?? Geolocator.requestPermission,
+       _positionStream =
+           positionStream ??
+           ((settings) =>
+               Geolocator.getPositionStream(locationSettings: settings));
+
+  final Future<bool> Function() _isLocationServiceEnabled;
+  final Future<LocationPermission> Function() _checkPermission;
+  final Future<LocationPermission> Function() _requestPermission;
+  final Stream<Position> Function(LocationSettings) _positionStream;
 
   final StreamController<TrackRecorderSnapshot> _controller =
       StreamController<TrackRecorderSnapshot>.broadcast();
 
   StreamSubscription<Position>? _positionSubscription;
+  Future<void> _positionCleanup = Future<void>.value();
+  Object? _positionCleanupError;
+  StackTrace? _positionCleanupStack;
   Timer? _ticker;
 
   TrackRecorderStatus _status = TrackRecorderStatus.idle;
@@ -39,11 +59,14 @@ class GeolocatorTrackRecorder implements TrackRecorder {
     _batteryMode = mode;
     if (_status == TrackRecorderStatus.recording) {
       final session = ++_session;
-      final previous = _positionSubscription;
-      _positionSubscription = null;
-      await previous?.cancel();
-      if (_isCurrent(session) && _status == TrackRecorderStatus.recording) {
-        await _startPositionStream(session);
+      try {
+        await _detachPositionStream();
+        _requirePositionCleanup();
+        if (_isCurrent(session) && _status == TrackRecorderStatus.recording) {
+          await _startPositionStream(session);
+        }
+      } on Object catch (error, stackTrace) {
+        await _interruptPositionStream(session, error, stackTrace);
       }
     }
   }
@@ -56,6 +79,7 @@ class GeolocatorTrackRecorder implements TrackRecorder {
     if (!_isCurrent(session)) {
       return;
     }
+    _requirePositionCleanup();
 
     _points.clear();
     _distanceMeters = 0;
@@ -85,9 +109,9 @@ class GeolocatorTrackRecorder implements TrackRecorder {
   @override
   Future<void> restore(TrackRecorderSnapshot snapshot) async {
     _ensureUsable();
-    ++_session;
+    final session = ++_session;
     await _cancelStreams();
-    if (_disposed) {
+    if (!_isCurrent(session)) {
       return;
     }
 
@@ -102,6 +126,7 @@ class GeolocatorTrackRecorder implements TrackRecorder {
     _activeStartedAt = null;
     _status = TrackRecorderStatus.paused;
     _emit();
+    _emitPositionCleanupError();
   }
 
   @override
@@ -109,11 +134,14 @@ class GeolocatorTrackRecorder implements TrackRecorder {
     if (_disposed || _status != TrackRecorderStatus.recording) {
       return;
     }
-    ++_session;
+    final session = ++_session;
     _captureElapsed();
     _status = TrackRecorderStatus.paused;
     await _cancelStreams();
-    _emit();
+    if (_isCurrent(session) && _status == TrackRecorderStatus.paused) {
+      _emit();
+      _emitPositionCleanupError();
+    }
   }
 
   @override
@@ -124,6 +152,11 @@ class GeolocatorTrackRecorder implements TrackRecorder {
     }
 
     final session = ++_session;
+    await _positionCleanup;
+    if (!_isCurrent(session) || _status != TrackRecorderStatus.paused) {
+      return;
+    }
+    _requirePositionCleanup();
     _status = TrackRecorderStatus.recording;
     _activeStartedAt = DateTime.now();
     _emit();
@@ -175,11 +208,13 @@ class GeolocatorTrackRecorder implements TrackRecorder {
   }
 
   Future<void> _startPositionStream(int session) async {
+    await _positionCleanup;
     if (!_isCurrent(session)) {
       return;
     }
 
-    final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    _requirePositionCleanup();
+    final serviceEnabled = await _isLocationServiceEnabled();
     if (!_isCurrent(session)) {
       return;
     }
@@ -187,12 +222,12 @@ class GeolocatorTrackRecorder implements TrackRecorder {
       throw const TrackRecorderException('Location services are disabled.');
     }
 
-    var permission = await Geolocator.checkPermission();
+    var permission = await _checkPermission();
     if (!_isCurrent(session)) {
       return;
     }
     if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
+      permission = await _requestPermission();
     }
     if (!_isCurrent(session)) {
       return;
@@ -207,19 +242,58 @@ class GeolocatorTrackRecorder implements TrackRecorder {
       return;
     }
 
-    _positionSubscription =
-        Geolocator.getPositionStream(locationSettings: settings).listen(
-          (position) {
-            if (_isCurrent(session)) {
-              _onPosition(position);
-            }
-          },
-          onError: (Object error, StackTrace stackTrace) {
-            if (_isCurrent(session) && !_controller.isClosed) {
-              _controller.addError(error, stackTrace);
-            }
-          },
+    _positionSubscription = _positionStream(settings).listen(
+      (position) {
+        if (_isCurrent(session)) {
+          _onPosition(position);
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        unawaited(_interruptPositionStream(session, error, stackTrace));
+      },
+      onDone: () {
+        unawaited(
+          _interruptPositionStream(
+            session,
+            const TrackRecorderException('Location updates stopped.'),
+            StackTrace.current,
+          ),
         );
+      },
+    );
+  }
+
+  /// A failed or ended location stream is not active GPS recording. Stop the
+  /// timer immediately, preserve the trace, and expose an explicit Resume
+  /// path. An old subscription must not interrupt a newer recording session.
+  Future<void> _interruptPositionStream(
+    int session,
+    Object error,
+    StackTrace stackTrace,
+  ) async {
+    if (!_isCurrent(session) || _status != TrackRecorderStatus.recording) {
+      return;
+    }
+    final interrupted = ++_session;
+    _captureElapsed();
+    _status = TrackRecorderStatus.paused;
+    _currentSpeedMetersPerSecond = null;
+    _accuracyMeters = null;
+    // Detach and stop ticking synchronously. Publish the pause and error
+    // immediately, even if native cancellation takes time. Resume/stop wait
+    // for the interrupted subscription's cleanup before starting another.
+    final cleanupAlreadyFailed = _positionCleanupError != null;
+    final cleanup = _cancelStreams();
+    _emit();
+    if (!_controller.isClosed) {
+      _controller.addError(error, stackTrace);
+    }
+    await cleanup;
+    if (_isCurrent(interrupted) &&
+        !cleanupAlreadyFailed &&
+        _positionCleanupError != null) {
+      _emitPositionCleanupError();
+    }
   }
 
   LocationSettings _locationSettings() {
@@ -368,12 +442,48 @@ class GeolocatorTrackRecorder implements TrackRecorder {
     }
   }
 
-  Future<void> _cancelStreams() async {
+  Future<void> _cancelStreams() {
     _ticker?.cancel();
     _ticker = null;
+    return _detachPositionStream();
+  }
+
+  /// All transitions share one cleanup fence, including a rebind that has
+  /// already detached its subscription but is still awaiting native cancel.
+  /// A failed cancel is sticky: no new GPS watcher is admitted in this
+  /// recorder instance, but the captured trace can still be saved or discarded.
+  Future<void> _detachPositionStream() {
     final subscription = _positionSubscription;
     _positionSubscription = null;
-    await subscription?.cancel();
+    if (subscription != null) {
+      _positionCleanup = _positionCleanup.then((_) async {
+        try {
+          await subscription.cancel();
+        } on Object catch (error, stackTrace) {
+          _positionCleanupError ??= error;
+          _positionCleanupStack ??= stackTrace;
+        }
+      });
+    }
+    return _positionCleanup;
+  }
+
+  void _requirePositionCleanup() {
+    final error = _positionCleanupError;
+    if (error != null) {
+      throw TrackRecorderException(
+        'Location subscription cleanup failed. Restart TrailPath before recording again. ($error)',
+      );
+    }
+  }
+
+  void _emitPositionCleanupError() {
+    if (_positionCleanupError == null || _controller.isClosed) return;
+    try {
+      _requirePositionCleanup();
+    } on Object catch (error) {
+      _controller.addError(error, _positionCleanupStack);
+    }
   }
 
   bool _isCurrent(int session) => !_disposed && session == _session;
