@@ -12,6 +12,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:trail_path/core/config/map_config.dart';
 import 'package:trail_path/core/database/database_providers.dart';
 import 'package:trail_path/core/domain/collection_sampling.dart';
+import 'package:trail_path/core/domain/elevation_math.dart';
 import 'package:trail_path/core/domain/geo_math.dart';
 import 'package:trail_path/core/domain/models.dart';
 import 'package:trail_path/core/localization/app_localizations.dart';
@@ -850,6 +851,30 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
     }
   }
 
+  Future<void> _focusElevationSample(
+    ElevationProfile profile,
+    ElevationSample sample,
+  ) async {
+    if (!mounted ||
+        !identical(ref.read(routePlannerProvider).elevationProfile, profile) ||
+        !profile.isAvailable ||
+        !profile.samples.contains(sample)) {
+      return;
+    }
+    final controller = _mapController;
+    if (controller == null || controller.isDisposed || !_styleReady) {
+      return;
+    }
+    try {
+      await controller.animateCamera(
+        CameraUpdate.newLatLngZoom(_latLng(sample.point), 15.5),
+      );
+    } on Object {
+      // A style/controller replacement can interrupt camera movement.
+      // Keep the inspection selected without claiming a completed move.
+    }
+  }
+
   Future<void> _syncPlannerAnnotations() async {
     _annotationSyncQueued = true;
     if (_annotationSyncRunning) {
@@ -1400,6 +1425,9 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
               onImport: _importGpx,
               onShare: planner.canSave ? _shareCurrentGpx : null,
               onSave: planner.canSave ? _saveRoute : null,
+              onElevationSampleFocused: (sample) => unawaited(
+                _focusElevationSample(planner.elevationProfile, sample),
+              ),
             ),
           ),
         ),
@@ -1427,6 +1455,7 @@ class PlannerCard extends StatelessWidget {
     required this.onImport,
     required this.onShare,
     required this.onSave,
+    this.onElevationSampleFocused,
   });
 
   final AppLocalizations strings;
@@ -1444,6 +1473,7 @@ class PlannerCard extends StatelessWidget {
   final VoidCallback onImport;
   final VoidCallback? onShare;
   final VoidCallback? onSave;
+  final ValueChanged<ElevationSample>? onElevationSampleFocused;
 
   @override
   Widget build(BuildContext context) {
@@ -1651,7 +1681,11 @@ class PlannerCard extends StatelessWidget {
                 _RoutingStatus(strings: strings, planner: planner),
                 if (planner.points.length >= 2) ...[
                   const SizedBox(height: 12),
-                  _ElevationPanel(strings: strings, planner: planner),
+                  _ElevationPanel(
+                    strings: strings,
+                    planner: planner,
+                    onSampleFocused: onElevationSampleFocused,
+                  ),
                 ],
                 const SizedBox(height: 10),
                 Row(
@@ -1776,10 +1810,15 @@ String _formatDuration(Duration duration) {
 }
 
 class _ElevationPanel extends StatefulWidget {
-  const _ElevationPanel({required this.strings, required this.planner});
+  const _ElevationPanel({
+    required this.strings,
+    required this.planner,
+    this.onSampleFocused,
+  });
 
   final AppLocalizations strings;
   final RoutePlannerState planner;
+  final ValueChanged<ElevationSample>? onSampleFocused;
 
   @override
   State<_ElevationPanel> createState() => _ElevationPanelState();
@@ -1787,24 +1826,41 @@ class _ElevationPanel extends StatefulWidget {
 
 class _ElevationPanelState extends State<_ElevationPanel> {
   int? _selectedIndex;
+  int? _committedIndex;
 
   @override
   void didUpdateWidget(covariant _ElevationPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final sampleCount = widget.planner.elevationProfile.samples.length;
-    if (_selectedIndex != null && _selectedIndex! >= sampleCount) {
-      _selectedIndex = sampleCount == 0 ? null : sampleCount - 1;
+    if (oldWidget.planner.elevationProfile != widget.planner.elevationProfile) {
+      // A new route/profile must not inherit a sample index from old geometry.
+      _selectedIndex = null;
+      _committedIndex = null;
     }
   }
 
-  void _selectAt(double dx, double width) {
+  void _selectAt(double dx, double width, {bool commit = false}) {
+    if (width <= 0 || !width.isFinite) return;
+    final index = nearestElevationSampleIndex(
+      widget.planner.elevationProfile,
+      dx / width,
+    );
+    if (index == null) return;
+    _selectIndex(index, commit: commit);
+  }
+
+  void _selectIndex(int index, {required bool commit}) {
     final samples = widget.planner.elevationProfile.samples;
-    if (samples.isEmpty || width <= 0) {
-      return;
-    }
-    final normalized = (dx / width).clamp(0.0, 1.0);
-    final index = (normalized * (samples.length - 1)).round();
-    setState(() => _selectedIndex = index);
+    if (index < 0 || index >= samples.length) return;
+    setState(() {
+      _selectedIndex = index;
+      if (commit) _committedIndex = index;
+    });
+  }
+
+  void _commitSelection() {
+    final index = _selectedIndex;
+    if (index == null) return;
+    _selectIndex(index, commit: true);
   }
 
   @override
@@ -1834,7 +1890,7 @@ class _ElevationPanelState extends State<_ElevationPanel> {
       );
     }
 
-    if (!profile.isAvailable || profile.samples.length < 2) {
+    if (nearestElevationSampleIndex(profile, 0) == null) {
       return Row(
         children: [
           Icon(
@@ -1904,24 +1960,51 @@ class _ElevationPanelState extends State<_ElevationPanel> {
           const SizedBox(height: 8),
           LayoutBuilder(
             builder: (context, constraints) {
-              return GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTapDown: (details) =>
-                    _selectAt(details.localPosition.dx, constraints.maxWidth),
-                onHorizontalDragStart: (details) =>
-                    _selectAt(details.localPosition.dx, constraints.maxWidth),
-                onHorizontalDragUpdate: (details) =>
-                    _selectAt(details.localPosition.dx, constraints.maxWidth),
-                child: SizedBox(
-                  height: 88,
-                  child: CustomPaint(
-                    painter: _ElevationProfilePainter(
-                      profile: profile,
-                      selectedIndex: _selectedIndex,
-                      lineColor: scheme.primary,
-                      fillColor: scheme.primary.withValues(alpha: 0.14),
-                      guideColor: scheme.onSurfaceVariant.withValues(
-                        alpha: 0.35,
+              String sampleValue(ElevationSample sample) =>
+                  '${_formatDistance(sample.distanceMeters)}, ${sample.point.elevationMeters!.round()} m';
+              final hasNext = selectedIndex < profile.samples.length - 1;
+              final hasPrevious = selectedIndex > 0;
+              return Semantics(
+                label: widget.strings.elevationProfile,
+                value: sampleValue(selected),
+                increasedValue: hasNext
+                    ? sampleValue(profile.samples[selectedIndex + 1])
+                    : null,
+                decreasedValue: hasPrevious
+                    ? sampleValue(profile.samples[selectedIndex - 1])
+                    : null,
+                onIncrease: hasNext
+                    ? () => _selectIndex(selectedIndex + 1, commit: true)
+                    : null,
+                onDecrease: hasPrevious
+                    ? () => _selectIndex(selectedIndex - 1, commit: true)
+                    : null,
+                child: GestureDetector(
+                  key: const ValueKey('elevation-profile-chart'),
+                  behavior: HitTestBehavior.opaque,
+                  onTapUp: (details) => _selectAt(
+                    details.localPosition.dx,
+                    constraints.maxWidth,
+                    commit: true,
+                  ),
+                  onHorizontalDragStart: (details) =>
+                      _selectAt(details.localPosition.dx, constraints.maxWidth),
+                  onHorizontalDragUpdate: (details) =>
+                      _selectAt(details.localPosition.dx, constraints.maxWidth),
+                  onHorizontalDragEnd: (_) => _commitSelection(),
+                  onHorizontalDragCancel: () =>
+                      setState(() => _selectedIndex = _committedIndex),
+                  child: SizedBox(
+                    height: 88,
+                    child: CustomPaint(
+                      painter: _ElevationProfilePainter(
+                        profile: profile,
+                        selectedIndex: _selectedIndex,
+                        lineColor: scheme.primary,
+                        fillColor: scheme.primary.withValues(alpha: 0.14),
+                        guideColor: scheme.onSurfaceVariant.withValues(
+                          alpha: 0.35,
+                        ),
                       ),
                     ),
                   ),
@@ -1934,7 +2017,7 @@ class _ElevationPanelState extends State<_ElevationPanel> {
             children: [
               _ElevationValue(
                 label: widget.strings.elevation,
-                value: '${selected.point.elevationMeters?.round() ?? 0} m',
+                value: '${selected.point.elevationMeters!.round()} m',
               ),
               const SizedBox(width: 16),
               _ElevationValue(
@@ -1949,6 +2032,16 @@ class _ElevationPanelState extends State<_ElevationPanel> {
               ),
             ],
           ),
+          if (_committedIndex != null && widget.onSampleFocused != null)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: () =>
+                    widget.onSampleFocused!(profile.samples[_committedIndex!]),
+                icon: const Icon(Icons.place_outlined, size: 18),
+                label: Text(widget.strings.showElevationOnMap),
+              ),
+            ),
         ],
       ),
     );
