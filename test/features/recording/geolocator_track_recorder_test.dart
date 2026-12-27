@@ -69,12 +69,20 @@ void main() {
     final count = events.length;
     final elapsed = events.last.elapsed;
     await tester.pump(const Duration(seconds: 3));
-    expect(events.length, count, reason: 'Failed GPS must not emit timer ticks.');
+    expect(
+      events.length,
+      count,
+      reason: 'Failed GPS must not emit timer ticks.',
+    );
     expect(events.last.elapsed, elapsed);
 
     final resuming = recorder.resume();
     await tester.pump();
-    expect(feeds, hasLength(1), reason: 'Do not overlap the interrupted stream.');
+    expect(
+      feeds,
+      hasLength(1),
+      reason: 'Do not overlap the interrupted stream.',
+    );
     expect(events.last.status, TrackRecorderStatus.paused);
     firstCleanup.complete();
     await resuming;
@@ -179,67 +187,70 @@ void main() {
   });
 
   for (final stop in [false, true]) {
-    testWidgets('Explicit ${stop ? 'stop' : 'pause'} waits for pending rebind', (
-      tester,
-    ) async {
-      final release = Completer<void>();
-      final first = StreamController<Position>(onCancel: () => release.future);
-      final resumed = StreamController<Position>.broadcast();
-      var starts = 0;
-      final recorder = GeolocatorTrackRecorder(
-        isLocationServiceEnabled: () async => true,
-        checkPermission: () async => LocationPermission.whileInUse,
-        positionStream: (_) => ++starts == 1 ? first.stream : resumed.stream,
-      );
-      final events = <TrackRecorderSnapshot>[];
-      final errors = <Object>[];
-      final subscription = recorder.snapshots.listen(
-        events.add,
-        onError: (Object error) => errors.add(error),
-      );
-      addTearDown(() async {
-        if (!release.isCompleted) release.complete();
-        await subscription.cancel();
-        await recorder.dispose();
-        await first.close();
-        await resumed.close();
-      });
-      await recorder.start();
-      await tester.pump();
-      final rebind = recorder.setBatteryMode(BatteryMode.saver);
-      await tester.pump();
-      var completed = false;
-      TrackRecorderSnapshot? finished;
-      final transition = stop
-          ? recorder.stop().then((snapshot) {
-              finished = snapshot;
-              completed = true;
-            })
-          : recorder.pause().then((_) {
-              completed = true;
-            });
-      await tester.pump();
-      expect(completed, isFalse);
-      expect(starts, 1);
-
-      release.complete();
-      await rebind;
-      await transition;
-      await tester.pump();
-      expect(completed, isTrue);
-      expect(starts, 1);
-      expect(errors, isEmpty);
-      if (stop) {
-        expect(finished!.status, TrackRecorderStatus.completed);
-      } else {
-        expect(events.last.status, TrackRecorderStatus.paused);
-        await recorder.resume();
+    testWidgets(
+      'Explicit ${stop ? 'stop' : 'pause'} waits for pending rebind',
+      (tester) async {
+        final release = Completer<void>();
+        final first = StreamController<Position>(
+          onCancel: () => release.future,
+        );
+        final resumed = StreamController<Position>.broadcast();
+        var starts = 0;
+        final recorder = GeolocatorTrackRecorder(
+          isLocationServiceEnabled: () async => true,
+          checkPermission: () async => LocationPermission.whileInUse,
+          positionStream: (_) => ++starts == 1 ? first.stream : resumed.stream,
+        );
+        final events = <TrackRecorderSnapshot>[];
+        final errors = <Object>[];
+        final subscription = recorder.snapshots.listen(
+          events.add,
+          onError: (Object error) => errors.add(error),
+        );
+        addTearDown(() async {
+          if (!release.isCompleted) release.complete();
+          await subscription.cancel();
+          await recorder.dispose();
+          await first.close();
+          await resumed.close();
+        });
+        await recorder.start();
         await tester.pump();
-        expect(starts, 2);
-        expect(events.last.status, TrackRecorderStatus.recording);
-        await recorder.stop();
-      }
-    });
+        final rebind = recorder.setBatteryMode(BatteryMode.saver);
+        await tester.pump();
+        var completed = false;
+        TrackRecorderSnapshot? finished;
+        final transition = stop
+            ? recorder.stop().then((snapshot) {
+                finished = snapshot;
+                completed = true;
+              })
+            : recorder.pause().then((_) {
+                completed = true;
+              });
+        await tester.pump();
+        expect(completed, isFalse);
+        expect(starts, 1);
+
+        release.complete();
+        await rebind;
+        await transition;
+        await tester.pump();
+        expect(completed, isTrue);
+        expect(starts, 1);
+        expect(errors, isEmpty);
+        if (stop) {
+          expect(finished!.status, TrackRecorderStatus.completed);
+        } else {
+          expect(events.last.status, TrackRecorderStatus.paused);
+          await recorder.resume();
+          await tester.pump();
+          expect(starts, 2);
+          expect(events.last.status, TrackRecorderStatus.recording);
+          await recorder.stop();
+        }
+      },
+    );
   }
 
   testWidgets('cleanup failure is visible and denies all new watchers', (
@@ -275,7 +286,10 @@ void main() {
     expect(starts, 1);
     expect(events.last.status, TrackRecorderStatus.paused);
     expect(errors.single.toString(), contains('cleanup failed'));
-    await expectLater(recorder.resume(), throwsA(isA<TrackRecorderException>()));
+    await expectLater(
+      recorder.resume(),
+      throwsA(isA<TrackRecorderException>()),
+    );
     expect(starts, 1);
     expect(events.last.status, TrackRecorderStatus.paused);
     final saved = await recorder.stop();

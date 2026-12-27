@@ -146,56 +146,59 @@ void main() {
     expect(container.read(recordingControllerProvider).hasPendingSave, isFalse);
   });
 
-  test('GPS interruption preserves paused draft and error until explicit resume', () async {
-    final database = AppDatabase.memory();
-    final recorder = _FakeTrackRecorder();
-    final container = ProviderContainer(
-      overrides: [
-        appDatabaseProvider.overrideWithValue(database),
-        trackRecorderProvider.overrideWithValue(recorder),
-      ],
-    );
-    addTearDown(() async {
-      container.dispose();
-      await recorder.dispose();
-      await database.close();
-    });
-    final controller = container.read(recordingControllerProvider.notifier);
-    await controller.start();
-    final id = container.read(recordingControllerProvider).activityId;
-    const trace = TrackRecorderSnapshot(
-      status: TrackRecorderStatus.paused,
-      points: [
-        GeoPoint(latitude: 45, longitude: 11),
-        GeoPoint(latitude: 45.001, longitude: 11.001),
-      ],
-      distanceMeters: 140,
-      elapsed: Duration(minutes: 2),
-    );
-    recorder.emit(trace);
-    recorder.emitError(StateError('GPS unavailable'));
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+  test(
+    'GPS interruption preserves paused draft and error until explicit resume',
+    () async {
+      final database = AppDatabase.memory();
+      final recorder = _FakeTrackRecorder();
+      final container = ProviderContainer(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(database),
+          trackRecorderProvider.overrideWithValue(recorder),
+        ],
+      );
+      addTearDown(() async {
+        container.dispose();
+        await recorder.dispose();
+        await database.close();
+      });
+      final controller = container.read(recordingControllerProvider.notifier);
+      await controller.start();
+      final id = container.read(recordingControllerProvider).activityId;
+      const trace = TrackRecorderSnapshot(
+        status: TrackRecorderStatus.paused,
+        points: [
+          GeoPoint(latitude: 45, longitude: 11),
+          GeoPoint(latitude: 45.001, longitude: 11.001),
+        ],
+        distanceMeters: 140,
+        elapsed: Duration(minutes: 2),
+      );
+      recorder.emit(trace);
+      recorder.emitError(StateError('GPS unavailable'));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    final paused = container.read(recordingControllerProvider);
-    expect(paused.activityId, id);
-    expect(paused.snapshot.status, TrackRecorderStatus.paused);
-    expect(paused.error, contains('GPS unavailable'));
-    final draft = await database.latestRecoverableActivity();
-    expect(draft!.id, id);
-    expect(draft.isPaused, isTrue);
-    expect(draft.distanceMeters, 140);
-    expect(database.decodeActivityPoints(draft), hasLength(2));
+      final paused = container.read(recordingControllerProvider);
+      expect(paused.activityId, id);
+      expect(paused.snapshot.status, TrackRecorderStatus.paused);
+      expect(paused.error, contains('GPS unavailable'));
+      final draft = await database.latestRecoverableActivity();
+      expect(draft!.id, id);
+      expect(draft.isPaused, isTrue);
+      expect(draft.distanceMeters, 140);
+      expect(database.decodeActivityPoints(draft), hasLength(2));
 
-    await controller.resume();
-    await Future<void>.delayed(Duration.zero);
-    final resumed = container.read(recordingControllerProvider);
-    expect(resumed.activityId, id);
-    expect(resumed.snapshot.status, TrackRecorderStatus.recording);
-    expect(resumed.snapshot.points, trace.points);
-    expect(resumed.error, isNull);
-    expect(await controller.finish('Recovered route'), isTrue);
-    expect((await database.watchCompletedActivities().first).single.id, id);
-  });
+      await controller.resume();
+      await Future<void>.delayed(Duration.zero);
+      final resumed = container.read(recordingControllerProvider);
+      expect(resumed.activityId, id);
+      expect(resumed.snapshot.status, TrackRecorderStatus.recording);
+      expect(resumed.snapshot.points, trace.points);
+      expect(resumed.error, isNull);
+      expect(await controller.finish('Recovered route'), isTrue);
+      expect((await database.watchCompletedActivities().first).single.id, id);
+    },
+  );
 
   test('missing or completed activity cannot be completed again', () async {
     final database = AppDatabase.memory();

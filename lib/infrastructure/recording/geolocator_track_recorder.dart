@@ -17,8 +17,10 @@ class GeolocatorTrackRecorder implements TrackRecorder {
            isLocationServiceEnabled ?? Geolocator.isLocationServiceEnabled,
        _checkPermission = checkPermission ?? Geolocator.checkPermission,
        _requestPermission = requestPermission ?? Geolocator.requestPermission,
-       _positionStream = positionStream ??
-           ((settings) => Geolocator.getPositionStream(locationSettings: settings));
+       _positionStream =
+           positionStream ??
+           ((settings) =>
+               Geolocator.getPositionStream(locationSettings: settings));
 
   final Future<bool> Function() _isLocationServiceEnabled;
   final Future<LocationPermission> Function() _checkPermission;
