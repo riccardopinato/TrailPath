@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:trail_path/core/domain/battery_policy.dart';
+import 'package:trail_path/core/domain/geo_math.dart';
 import 'package:trail_path/core/domain/models.dart';
 import 'package:trail_path/infrastructure/recording/geolocator_track_recorder.dart';
 
@@ -19,6 +20,25 @@ Future<void> closeFeed(StreamController<Position> feed) async {
     await feed.close().timeout(const Duration(seconds: 2));
   }
 }
+
+Position samplePosition(
+  double latitude,
+  double elevationMeters,
+  DateTime timestamp, {
+  double accuracy = 3,
+  double speed = 0,
+}) => Position(
+  longitude: 11,
+  latitude: latitude,
+  timestamp: timestamp,
+  accuracy: accuracy,
+  altitude: elevationMeters,
+  altitudeAccuracy: 1,
+  heading: 0,
+  headingAccuracy: 1,
+  speed: speed,
+  speedAccuracy: 1,
+);
 
 void main() {
   recorderTest(
@@ -124,6 +144,218 @@ void main() {
       expect(finished.status, TrackRecorderStatus.completed);
     },
   );
+
+  for (final interrupt in [false, true]) {
+    recorderTest(
+      '${interrupt ? 'GPS interruption' : 'Explicit pause'} does not bridge the unrecorded gap',
+      () async {
+        final feeds = <StreamController<Position>>[];
+        final recorder = GeolocatorTrackRecorder(
+          isLocationServiceEnabled: () async => true,
+          checkPermission: () async => LocationPermission.whileInUse,
+          positionStream: (_) {
+            final feed = StreamController<Position>.broadcast();
+            feeds.add(feed);
+            return feed.stream;
+          },
+        );
+        final events = <TrackRecorderSnapshot>[];
+        final errors = <Object>[];
+        final subscription = recorder.snapshots.listen(
+          events.add,
+          onError: (Object error) => errors.add(error),
+        );
+        addTearDown(() async {
+          await subscription.cancel();
+          await recorder.dispose();
+          for (final feed in feeds) {
+            await closeFeed(feed);
+          }
+        });
+
+        await recorder.start();
+        final earlier = DateTime.now().subtract(const Duration(minutes: 5));
+        feeds.single.add(samplePosition(45, 100, earlier));
+        feeds.single.add(
+          samplePosition(
+            45.0001,
+            104,
+            earlier.add(const Duration(seconds: 20)),
+          ),
+        );
+        await settleEvents();
+        final before = events.last;
+        expect(before.points, hasLength(2));
+        expect(before.distanceMeters, greaterThan(0));
+        expect(before.ascentMeters, 4);
+
+        if (interrupt) {
+          feeds.single.addError(StateError('GPS unavailable'));
+        } else {
+          await recorder.pause();
+        }
+        await settleEvents();
+        expect(events.last.status, TrackRecorderStatus.paused);
+        expect(events.last.distanceMeters, before.distanceMeters);
+        expect(events.last.ascentMeters, before.ascentMeters);
+        expect(errors, hasLength(interrupt ? 1 : 0));
+
+        await recorder.resume();
+        await settleEvents();
+        expect(feeds, hasLength(2));
+        expect(events.last.status, TrackRecorderStatus.recording);
+        // A provider can return an old cached fix through its *new* stream.
+        feeds.last.add(samplePosition(45.01, 300, earlier));
+        await settleEvents();
+        expect(events.last.points, before.points);
+        expect(events.last.distanceMeters, before.distanceMeters);
+        expect(events.last.ascentMeters, before.ascentMeters);
+
+        final fresh = DateTime.now().add(const Duration(seconds: 1));
+        feeds.last.add(samplePosition(45.02, 500, fresh));
+        await settleEvents();
+        final firstFresh = events.last;
+        expect(firstFresh.points, hasLength(3));
+        expect(firstFresh.distanceMeters, before.distanceMeters);
+        expect(firstFresh.ascentMeters, before.ascentMeters);
+
+        // A continuous battery rebind keeps the active anchor, but must reject
+        // cached fixes that are older than it (even within the resumed interval).
+        await recorder.setBatteryMode(BatteryMode.performance);
+        expect(feeds, hasLength(3));
+        feeds.last.add(
+          samplePosition(
+            45.03,
+            600,
+            fresh.subtract(const Duration(milliseconds: 500)),
+            accuracy: 20,
+            speed: 9,
+          ),
+        );
+        feeds.last.add(
+          samplePosition(45.031, 650, fresh, accuracy: 25, speed: 10),
+        );
+        await settleEvents();
+        expect(events.last.points, firstFresh.points);
+        expect(events.last.distanceMeters, firstFresh.distanceMeters);
+        expect(events.last.ascentMeters, firstFresh.ascentMeters);
+        expect(
+          events.last.currentSpeedMetersPerSecond,
+          firstFresh.currentSpeedMetersPerSecond,
+        );
+        expect(events.last.accuracyMeters, firstFresh.accuracyMeters);
+
+        feeds.last.add(
+          samplePosition(45.0201, 505, fresh.add(const Duration(seconds: 20))),
+        );
+        await settleEvents();
+        final finished = await recorder.stop();
+        expect(finished.points, hasLength(4));
+        expect(finished.points.take(2), before.points);
+        expect(
+          finished.distanceMeters,
+          closeTo(
+            before.distanceMeters +
+                haversineMeters(finished.points[2], finished.points[3]),
+            0.001,
+          ),
+        );
+        expect(finished.ascentMeters, before.ascentMeters + 5);
+      },
+    );
+  }
+
+  recorderTest(
+    'restored paused draft retains totals and starts a fresh segment',
+    () async {
+      final feed = StreamController<Position>.broadcast();
+      final recorder = GeolocatorTrackRecorder(
+        isLocationServiceEnabled: () async => true,
+        checkPermission: () async => LocationPermission.whileInUse,
+        positionStream: (_) => feed.stream,
+      );
+      final events = <TrackRecorderSnapshot>[];
+      final subscription = recorder.snapshots.listen(events.add);
+      addTearDown(() async {
+        await subscription.cancel();
+        await recorder.dispose();
+        await closeFeed(feed);
+      });
+      const restored = TrackRecorderSnapshot(
+        status: TrackRecorderStatus.paused,
+        points: [
+          GeoPoint(latitude: 45, longitude: 11, elevationMeters: 100),
+          GeoPoint(latitude: 45.0001, longitude: 11, elevationMeters: 120),
+        ],
+        distanceMeters: 140,
+        ascentMeters: 20,
+        elapsed: Duration(minutes: 4),
+      );
+      await recorder.restore(restored);
+      await recorder.resume();
+      final fresh = DateTime.now().add(const Duration(seconds: 1));
+      feed.add(samplePosition(45.02, 500, fresh));
+      await settleEvents();
+      expect(events.last.points, hasLength(3));
+      expect(events.last.distanceMeters, 140);
+      expect(events.last.ascentMeters, 20);
+      feed.add(
+        samplePosition(45.0201, 505, fresh.add(const Duration(seconds: 20))),
+      );
+      await settleEvents();
+      final finished = await recorder.stop();
+      expect(finished.points.take(2), restored.points);
+      expect(
+        finished.distanceMeters,
+        closeTo(
+          140 + haversineMeters(finished.points[2], finished.points[3]),
+          0.001,
+        ),
+      );
+      expect(finished.ascentMeters, 25);
+    },
+  );
+
+  recorderTest('continuous battery rebinding retains segment anchor', () async {
+    final feeds = <StreamController<Position>>[];
+    final recorder = GeolocatorTrackRecorder(
+      isLocationServiceEnabled: () async => true,
+      checkPermission: () async => LocationPermission.whileInUse,
+      positionStream: (_) {
+        final feed = StreamController<Position>.broadcast();
+        feeds.add(feed);
+        return feed.stream;
+      },
+    );
+    final events = <TrackRecorderSnapshot>[];
+    final subscription = recorder.snapshots.listen(events.add);
+    addTearDown(() async {
+      await subscription.cancel();
+      await recorder.dispose();
+      for (final feed in feeds) {
+        await closeFeed(feed);
+      }
+    });
+
+    await recorder.start();
+    final earlier = DateTime.now();
+    feeds.single.add(samplePosition(45, 100, earlier));
+    await settleEvents();
+    expect(events.last.points, hasLength(1));
+    await recorder.setBatteryMode(BatteryMode.performance);
+    expect(feeds, hasLength(2));
+    feeds.last.add(
+      samplePosition(45.0001, 104, earlier.add(const Duration(seconds: 20))),
+    );
+    await settleEvents();
+    final finished = await recorder.stop();
+    expect(finished.points, hasLength(2));
+    expect(
+      finished.distanceMeters,
+      closeTo(haversineMeters(finished.points[0], finished.points[1]), 0.001),
+    );
+    expect(finished.ascentMeters, 4);
+  });
 
   recorderTest(
     'battery mode stream restart failure pauses without escaping',
