@@ -358,6 +358,125 @@ void main() {
   });
 
   recorderTest(
+    'elapsed recording time ignores wall clock jumps and paused time',
+    () async {
+      final feeds = <StreamController<Position>>[];
+      var monotonic = const Duration(seconds: 100);
+      var wall = DateTime.utc(2026, 12, 27, 12);
+      final recorder = GeolocatorTrackRecorder(
+        isLocationServiceEnabled: () async => true,
+        checkPermission: () async => LocationPermission.whileInUse,
+        monotonicNow: () => monotonic,
+        wallNow: () => wall,
+        positionStream: (_) {
+          final feed = StreamController<Position>.broadcast();
+          feeds.add(feed);
+          return feed.stream;
+        },
+      );
+      final events = <TrackRecorderSnapshot>[];
+      final errors = <Object>[];
+      final subscription = recorder.snapshots.listen(
+        events.add,
+        onError: (Object error) => errors.add(error),
+      );
+      addTearDown(() async {
+        await subscription.cancel();
+        await recorder.dispose();
+        for (final feed in feeds) {
+          await closeFeed(feed);
+        }
+      });
+
+      await recorder.start();
+      monotonic += const Duration(seconds: 10);
+      wall = wall.subtract(const Duration(days: 1));
+      feeds.single.add(samplePosition(45, 100, wall));
+      await settleEvents();
+      expect(events.last.elapsed, const Duration(seconds: 10));
+      await recorder.pause();
+      await settleEvents();
+      expect(events.last.status, TrackRecorderStatus.paused);
+      expect(events.last.elapsed, const Duration(seconds: 10));
+
+      monotonic += const Duration(hours: 2);
+      wall = wall.add(const Duration(days: 3));
+      await recorder.resume();
+      await settleEvents();
+      expect(events.last.elapsed, const Duration(seconds: 10));
+      final resumedWall = wall;
+      monotonic += const Duration(seconds: 14);
+      wall = wall.add(const Duration(days: 1));
+      // Fresh GPS timestamp remains wall-based, but duration does not.
+      feeds.last.add(
+        samplePosition(45.01, 200, resumedWall.add(const Duration(seconds: 1))),
+      );
+      await settleEvents();
+      expect(events.last.points, hasLength(2));
+      expect(events.last.elapsed, const Duration(seconds: 24));
+
+      feeds.last.addError(StateError('GPS unavailable'));
+      await settleEvents();
+      expect(events.last.status, TrackRecorderStatus.paused);
+      expect(events.last.elapsed, const Duration(seconds: 24));
+      expect(errors, hasLength(1));
+      monotonic += const Duration(hours: 1);
+      wall = wall.subtract(const Duration(days: 2));
+      final completed = await recorder.stop();
+      expect(completed.elapsed, const Duration(seconds: 24));
+    },
+  );
+
+  recorderTest(
+    'restored elapsed total uses the new process clock only after resume',
+    () async {
+      final feed = StreamController<Position>.broadcast();
+      var monotonic = const Duration(hours: 5);
+      var wall = DateTime.utc(2026, 12, 28);
+      final recorder = GeolocatorTrackRecorder(
+        isLocationServiceEnabled: () async => true,
+        checkPermission: () async => LocationPermission.whileInUse,
+        monotonicNow: () => monotonic,
+        wallNow: () => wall,
+        positionStream: (_) => feed.stream,
+      );
+      final events = <TrackRecorderSnapshot>[];
+      final subscription = recorder.snapshots.listen(events.add);
+      addTearDown(() async {
+        await subscription.cancel();
+        await recorder.dispose();
+        await closeFeed(feed);
+      });
+
+      const restored = TrackRecorderSnapshot(
+        status: TrackRecorderStatus.paused,
+        points: [
+          GeoPoint(latitude: 45, longitude: 11, elevationMeters: 100),
+          GeoPoint(latitude: 45.0001, longitude: 11, elevationMeters: 120),
+        ],
+        distanceMeters: 140,
+        ascentMeters: 20,
+        elapsed: Duration(minutes: 4),
+      );
+      await recorder.restore(restored);
+      await settleEvents();
+      expect(events.last.elapsed, restored.elapsed);
+      monotonic += const Duration(minutes: 20);
+      wall = wall.add(const Duration(hours: 8));
+      await recorder.resume();
+      await settleEvents();
+      expect(events.last.elapsed, restored.elapsed);
+      monotonic += const Duration(seconds: 7);
+      wall = wall.subtract(const Duration(days: 9));
+      final finished = await recorder.stop();
+      expect(finished.elapsed, restored.elapsed + const Duration(seconds: 7));
+      expect(finished.points, restored.points);
+      expect(finished.distanceMeters, restored.distanceMeters);
+      expect(finished.ascentMeters, restored.ascentMeters);
+    },
+  );
+
+  recorderTest(
     'battery mode stream restart failure pauses without escaping',
     () async {
       final feed = StreamController<Position>.broadcast();
