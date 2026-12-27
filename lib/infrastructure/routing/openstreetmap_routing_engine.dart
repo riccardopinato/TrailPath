@@ -25,6 +25,10 @@ class OpenStreetMapRoutingEngine implements RoutingEngine {
        _delay = delay ?? defaultNetworkDelay,
        _clock = clock ?? DateTime.now;
 
+  // Duration stores microseconds; keep sums in the exact integer range on
+  // both Dart VM and Web.
+  static const _maxExactDurationSeconds = 9007199254;
+
   final http.Client _client;
   final NetworkDelay _delay;
   final NetworkClock _clock;
@@ -95,7 +99,14 @@ class OpenStreetMapRoutingEngine implements RoutingEngine {
     for (var index = 0; index < plans.length; index++) {
       final plan = plans[index];
       distanceMeters += plan.distanceMeters;
-      durationSeconds += plan.estimatedDuration.inSeconds;
+      final chunkSeconds = plan.estimatedDuration.inSeconds;
+      if (!distanceMeters.isFinite ||
+          chunkSeconds > _maxExactDurationSeconds - durationSeconds) {
+        throw const RoutingException(
+          'Chunked routing returned invalid metrics.',
+        );
+      }
+      durationSeconds += chunkSeconds;
 
       if (index == 0) {
         geometry.addAll(plan.geometry);
@@ -153,7 +164,12 @@ class OpenStreetMapRoutingEngine implements RoutingEngine {
 
   Future<RoutePlan> _calculateSingle(RouteRequest request) async {
     final response = await _request(_buildUri(request));
-    final payload = jsonDecode(response.body);
+    final Object? payload;
+    try {
+      payload = jsonDecode(response.body);
+    } on FormatException {
+      throw const RoutingException('Invalid routing response.');
+    }
     if (payload is! Map<String, dynamic>) {
       throw const RoutingException('Invalid routing response.');
     }
@@ -211,12 +227,40 @@ class OpenStreetMapRoutingEngine implements RoutingEngine {
       throw const RoutingException('Waypoint snapping is incomplete.');
     }
 
-    final distance = (route['distance'] as num?)?.toDouble() ?? 0;
-    final seconds = (route['duration'] as num?)?.round() ?? 0;
+    final distance = route['distance'];
+    final duration = route['duration'];
+    if (distance is! num ||
+        !distance.isFinite ||
+        distance < 0 ||
+        duration is! num ||
+        !duration.isFinite ||
+        duration < 0 ||
+        duration > _maxExactDurationSeconds) {
+      throw const RoutingException('Routing response has invalid metrics.');
+    }
+    final hasMovement =
+        points.any(
+          (point) =>
+              point.latitude != points.first.latitude ||
+              point.longitude != points.first.longitude,
+        ) ||
+        snappedWaypoints.any(
+          (point) =>
+              point.latitude != snappedWaypoints.first.latitude ||
+              point.longitude != snappedWaypoints.first.longitude,
+        );
+    if (hasMovement && (distance == 0 || duration == 0)) {
+      throw const RoutingException(
+        'Routing response has inconsistent zero metrics.',
+      );
+    }
+    final seconds = duration == 0
+        ? 0
+        : duration.round().clamp(1, _maxExactDurationSeconds).toInt();
 
     return RoutePlan(
       geometry: List<GeoPoint>.unmodifiable(points),
-      distanceMeters: distance,
+      distanceMeters: distance.toDouble(),
       ascentMeters: 0,
       descentMeters: 0,
       estimatedDuration: Duration(seconds: seconds),

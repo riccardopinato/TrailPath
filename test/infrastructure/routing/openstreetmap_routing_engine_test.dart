@@ -30,6 +30,223 @@ void main() {
     },
   );
 
+  for (final field in ['distance', 'duration']) {
+    for (final value in <Object?>[null, -1, '10', true, 0]) {
+      test(
+        'rejects invalid provider $field value $value for moving route',
+        () async {
+          final payload = jsonDecode(jsonEncode(_successPayload())) as Map;
+          final route = (payload['routes'] as List).single as Map;
+          route[field] = value;
+          var requests = 0;
+          final engine = OpenStreetMapRoutingEngine(
+            client: MockClient((_) async {
+              requests++;
+              return http.Response(jsonEncode(payload), 200);
+            }),
+            delay: (_) async {},
+          );
+          addTearDown(engine.dispose);
+          await expectLater(
+            engine.calculate(_request()),
+            throwsA(isA<RoutingException>()),
+          );
+          expect(requests, 1);
+        },
+      );
+    }
+    test('rejects absent $field instead of inventing zero', () async {
+      final payload = jsonDecode(jsonEncode(_successPayload())) as Map;
+      final route = (payload['routes'] as List).single as Map;
+      route.remove(field);
+      final engine = OpenStreetMapRoutingEngine(
+        client: MockClient(
+          (_) async => http.Response(jsonEncode(payload), 200),
+        ),
+      );
+      addTearDown(engine.dispose);
+      await expectLater(
+        engine.calculate(_request()),
+        throwsA(isA<RoutingException>()),
+      );
+    });
+  }
+  test('rejects a duration outside cross-platform integer precision', () async {
+    final payload = jsonDecode(jsonEncode(_successPayload())) as Map;
+    final route = (payload['routes'] as List).single as Map;
+    route['duration'] = 1e15;
+    final engine = OpenStreetMapRoutingEngine(
+      client: MockClient((_) async => http.Response(jsonEncode(payload), 200)),
+    );
+    addTearDown(engine.dispose);
+    await expectLater(
+      engine.calculate(_request()),
+      throwsA(isA<RoutingException>()),
+    );
+  });
+  test(
+    'retains a legitimate zero provider estimate for a stationary route',
+    () async {
+      const point = GeoPoint(latitude: 45.0, longitude: 11.0);
+      final payload = jsonDecode(jsonEncode(_successPayload())) as Map;
+      final route = (payload['routes'] as List).single as Map;
+      route['distance'] = 0;
+      route['duration'] = 0;
+      (route['geometry'] as Map)['coordinates'] = [
+        [11.0, 45.0],
+        [11.0, 45.0],
+      ];
+      payload['waypoints'] = [
+        {
+          'location': [11.0, 45.0],
+        },
+        {
+          'location': [11.0, 45.0],
+        },
+      ];
+      final engine = OpenStreetMapRoutingEngine(
+        client: MockClient(
+          (_) async => http.Response(jsonEncode(payload), 200),
+        ),
+      );
+      addTearDown(engine.dispose);
+      final plan = await engine.calculate(
+        const RouteRequest(
+          points: [point, point],
+          profile: RouteProfile.hiking,
+        ),
+      );
+      expect(plan.isSnapped, isTrue);
+      expect(plan.distanceMeters, 0);
+      expect(plan.estimatedDuration, Duration.zero);
+    },
+  );
+  for (final duration in [0.4, 900.4, 900.6]) {
+    test(
+      'preserves fractional distance and nonzero duration estimate $duration',
+      () async {
+        final payload = jsonDecode(jsonEncode(_successPayload())) as Map;
+        final route = (payload['routes'] as List).single as Map;
+        route['distance'] = 1250.25;
+        route['duration'] = duration;
+        final engine = OpenStreetMapRoutingEngine(
+          client: MockClient(
+            (_) async => http.Response(jsonEncode(payload), 200),
+          ),
+        );
+        addTearDown(engine.dispose);
+        final plan = await engine.calculate(_request());
+        expect(plan.isSnapped, isTrue);
+        expect(plan.distanceMeters, 1250.25);
+        expect(
+          plan.estimatedDuration.inSeconds,
+          duration == 0.4 ? 1 : duration.round(),
+        );
+      },
+    );
+  }
+  test('rejects malformed metrics in later route chunk', () async {
+    final payload =
+        jsonDecode(jsonEncode(_nextChunkPayload())) as Map<String, dynamic>;
+    final route = (payload['routes'] as List).single as Map;
+    route['duration'] = -1;
+    final engine = _chunkEngine(payload);
+    addTearDown(engine.dispose);
+    await expectLater(
+      engine.calculate(_chunkRequest()),
+      throwsA(isA<RoutingException>()),
+    );
+  });
+  for (final entry in {'distance': 1e308, 'duration': 6e9}.entries) {
+    test(
+      'rejects nonrepresentable total ${entry.key} across valid chunks',
+      () async {
+        var calls = 0;
+        final engine = OpenStreetMapRoutingEngine(
+          client: MockClient((_) async {
+            final payload = jsonDecode(
+              jsonEncode(
+                calls++ == 0 ? _successPayload() : _nextChunkPayload(),
+              ),
+            ) as Map;
+            final route = (payload['routes'] as List).single as Map;
+            route[entry.key] = entry.value;
+            return http.Response(jsonEncode(payload), 200);
+          }),
+          maxWaypointsPerRequest: 2,
+          maxRetries: 0,
+        );
+        addTearDown(engine.dispose);
+        await expectLater(
+          engine.calculate(_chunkRequest()),
+          throwsA(
+            isA<RoutingException>().having(
+              (e) => e.message,
+              'message',
+              contains('invalid metrics'),
+            ),
+          ),
+        );
+        expect(calls, 2);
+      },
+    );
+  }
+  for (final field in ['distance', 'duration']) {
+    test('rejects nonfinite $field from provider JSON', () async {
+      final payload = jsonEncode(_successPayload())
+          .replaceFirst(RegExp('"$field":[0-9.]+'), '"$field":1e309');
+      final engine = OpenStreetMapRoutingEngine(
+        client: MockClient((_) async => http.Response(payload, 200)),
+      );
+      addTearDown(engine.dispose);
+      await expectLater(
+        engine.calculate(_request()),
+        throwsA(isA<RoutingException>()),
+      );
+    });
+  }
+
+  test(
+    'rejects zero metrics with stationary geometry but distinct snaps',
+    () async {
+      final payload = jsonDecode(jsonEncode(_successPayload())) as Map;
+      final route = (payload['routes'] as List).single as Map;
+      route['distance'] = 0;
+      route['duration'] = 0;
+      (route['geometry'] as Map)['coordinates'] = [
+        [11.0, 45.0],
+        [11.0, 45.0],
+      ];
+      final engine = OpenStreetMapRoutingEngine(
+        client: MockClient(
+          (_) async => http.Response(jsonEncode(payload), 200),
+        ),
+      );
+      addTearDown(engine.dispose);
+      await expectLater(
+        engine.calculate(_request()),
+        throwsA(isA<RoutingException>()),
+      );
+    },
+  );
+
+  test('invalid JSON becomes a typed provider failure without retry', () async {
+    var requests = 0;
+    final engine = OpenStreetMapRoutingEngine(
+      client: MockClient((_) async {
+        requests++;
+        return http.Response('{"code":', 200);
+      }),
+      delay: (_) async {},
+    );
+    addTearDown(engine.dispose);
+    await expectLater(
+      engine.calculate(_request()),
+      throwsA(isA<RoutingException>()),
+    );
+    expect(requests, 1);
+  });
+
   test(
     'retries transient server errors and then returns snapped route',
     () async {
