@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:trail_path/core/domain/battery_policy.dart';
 import 'package:trail_path/core/domain/geo_math.dart';
@@ -24,6 +25,7 @@ class RouteNavigationEngine implements NavigationEngine {
 
   StreamSubscription<PositionSample>? _subscription;
   RoutePlan? _route;
+  RouteProgressTracker? _routeProgress;
   bool _isOffRoute = false;
   bool _arrived = false;
   BatteryMode _batteryMode = BatteryMode.balanced;
@@ -55,6 +57,7 @@ class RouteNavigationEngine implements NavigationEngine {
       return;
     }
     _route = route;
+    _routeProgress = RouteProgressTracker(route.geometry);
     _isOffRoute = false;
     _arrived = false;
     _batteryMode = mode;
@@ -171,18 +174,34 @@ class RouteNavigationEngine implements NavigationEngine {
       return;
     }
     final route = _route;
-    if (route == null || sample.accuracyMeters > _maxAcceptedAccuracyMeters) {
+    final progress = _routeProgress;
+    if (route == null ||
+        progress == null ||
+        !sample.accuracyMeters.isFinite ||
+        sample.accuracyMeters < 0 ||
+        sample.accuracyMeters > _maxAcceptedAccuracyMeters) {
       return;
     }
 
-    final projection = projectPointOnRoute(sample.point, route.geometry);
+    final reliable = sample.accuracyMeters <= 25;
+    final projection = progress.observe(
+      sample,
+      onRouteMeters: backOnRouteThresholdMeters,
+      offRouteMeters: offRouteThresholdMeters,
+      ambiguityMeters: arrivalThresholdMeters,
+      reliable: reliable,
+    );
     final endpointDistance = haversineMeters(sample.point, route.geometry.last);
 
     var type = NavigationEventType.instruction;
 
     if (!_arrived &&
+        reliable &&
+        sample.accuracyMeters <= arrivalThresholdMeters &&
         endpointDistance <= arrivalThresholdMeters &&
-        projection.remainingMeters <= 60) {
+        projection.routeDistanceMeters > 0 &&
+        projection.remainingMeters <=
+            math.min(60.0, projection.routeDistanceMeters * 0.25)) {
       _arrived = true;
       _isOffRoute = false;
       type = NavigationEventType.arrived;
@@ -233,6 +252,7 @@ class RouteNavigationEngine implements NavigationEngine {
     _subscription = null;
     final hadRoute = _route != null;
     _route = null;
+    _routeProgress = null;
     _isOffRoute = false;
     _arrived = false;
     await subscription?.cancel();
@@ -253,6 +273,7 @@ class RouteNavigationEngine implements NavigationEngine {
     _subscription = null;
     await subscription?.cancel();
     _route = null;
+    _routeProgress = null;
     _isOffRoute = false;
     _arrived = false;
     if (!_controller.isClosed) {

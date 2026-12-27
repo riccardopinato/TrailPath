@@ -38,6 +38,8 @@ class GeolocatorTrackRecorder implements TrackRecorder {
 
   TrackRecorderStatus _status = TrackRecorderStatus.idle;
   final List<GeoPoint> _points = <GeoPoint>[];
+  GeoPoint? _segmentAnchor;
+  DateTime? _resumedAt;
   double _distanceMeters = 0;
   double _ascentMeters = 0;
   Duration _elapsedBase = Duration.zero;
@@ -82,6 +84,8 @@ class GeolocatorTrackRecorder implements TrackRecorder {
     _requirePositionCleanup();
 
     _points.clear();
+    _segmentAnchor = null;
+    _resumedAt = null;
     _distanceMeters = 0;
     _ascentMeters = 0;
     _elapsedBase = Duration.zero;
@@ -118,6 +122,8 @@ class GeolocatorTrackRecorder implements TrackRecorder {
     _points
       ..clear()
       ..addAll(snapshot.points);
+    _segmentAnchor = null;
+    _resumedAt = null;
     _distanceMeters = snapshot.distanceMeters;
     _ascentMeters = snapshot.ascentMeters;
     _elapsedBase = snapshot.elapsed;
@@ -137,6 +143,7 @@ class GeolocatorTrackRecorder implements TrackRecorder {
     final session = ++_session;
     _captureElapsed();
     _status = TrackRecorderStatus.paused;
+    _segmentAnchor = null;
     await _cancelStreams();
     if (_isCurrent(session) && _status == TrackRecorderStatus.paused) {
       _emit();
@@ -159,6 +166,10 @@ class GeolocatorTrackRecorder implements TrackRecorder {
     _requirePositionCleanup();
     _status = TrackRecorderStatus.recording;
     _activeStartedAt = DateTime.now();
+    // A resumed stream starts a new measured segment. Native providers may
+    // deliver a cached fix from the paused interval before a fresh position.
+    _segmentAnchor = null;
+    _resumedAt = _activeStartedAt;
     _emit();
     _startTicker();
 
@@ -277,6 +288,7 @@ class GeolocatorTrackRecorder implements TrackRecorder {
     final interrupted = ++_session;
     _captureElapsed();
     _status = TrackRecorderStatus.paused;
+    _segmentAnchor = null;
     _currentSpeedMetersPerSecond = null;
     _accuracyMeters = null;
     // Detach and stop ticking synchronously. Publish the pause and error
@@ -347,6 +359,16 @@ class GeolocatorTrackRecorder implements TrackRecorder {
       return;
     }
 
+    final resumedAt = _resumedAt;
+    if (resumedAt != null && position.timestamp.isBefore(resumedAt)) {
+      return;
+    }
+    final previousTimestamp = _segmentAnchor?.timestamp;
+    if (previousTimestamp != null &&
+        !position.timestamp.isAfter(previousTimestamp)) {
+      return;
+    }
+
     _accuracyMeters = position.accuracy;
     _currentSpeedMetersPerSecond =
         position.speed.isFinite && position.speed >= 0 ? position.speed : null;
@@ -365,8 +387,8 @@ class GeolocatorTrackRecorder implements TrackRecorder {
       timestamp: position.timestamp,
     );
 
-    if (_points.isNotEmpty) {
-      final previous = _points.last;
+    final previous = _segmentAnchor;
+    if (previous != null) {
       final segmentDistance = haversineMeters(previous, next);
 
       if (segmentDistance < policy.minimumSegmentMeters) {
@@ -396,6 +418,7 @@ class GeolocatorTrackRecorder implements TrackRecorder {
     }
 
     _points.add(next);
+    _segmentAnchor = next;
     _emit();
   }
 
