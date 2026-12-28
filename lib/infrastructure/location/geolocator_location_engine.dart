@@ -45,7 +45,7 @@ class GeolocatorLocationEngine implements LocationEngine {
         timeLimit: Duration(seconds: 12),
       ),
     );
-    return _toSample(position);
+    return sampleFromNativeFix(position);
   }
 
   @override
@@ -54,12 +54,14 @@ class GeolocatorLocationEngine implements LocationEngine {
     bool keepAliveInBackground = false,
   }) {
     final policy = batteryModePolicy(mode);
-    return Geolocator.getPositionStream(
-      locationSettings: _watchSettings(
-        policy,
-        keepAliveInBackground: keepAliveInBackground,
+    return samplesFromNativeStream(
+      Geolocator.getPositionStream(
+        locationSettings: _watchSettings(
+          policy,
+          keepAliveInBackground: keepAliveInBackground,
+        ),
       ),
-    ).map(_toSample);
+    );
   }
 
   LocationSettings _watchSettings(
@@ -110,12 +112,36 @@ class GeolocatorLocationEngine implements LocationEngine {
     };
   }
 
-  PositionSample _toSample(Position position) {
+  @visibleForTesting
+  static Stream<PositionSample> samplesFromNativeStream(
+    Stream<Position> positions,
+  ) {
+    return positions
+        .map(sampleFromNativeFix)
+        .where((sample) => sample != null)
+        .cast<PositionSample>();
+  }
+
+  @visibleForTesting
+  static PositionSample? sampleFromNativeFix(Position position) {
+    // Native fixes can contain invalid values even when release assertions
+    // are disabled. Keep malformed coordinates/accuracy out of every
+    // location consumer before constructing the domain point.
+    if (!position.latitude.isFinite ||
+        position.latitude < -90 ||
+        position.latitude > 90 ||
+        !position.longitude.isFinite ||
+        position.longitude < -180 ||
+        position.longitude > 180 ||
+        !position.accuracy.isFinite ||
+        position.accuracy < 0) {
+      return null;
+    }
     return PositionSample(
       point: GeoPoint(
         latitude: position.latitude,
         longitude: position.longitude,
-        elevationMeters: position.altitude,
+        elevationMeters: position.altitude.isFinite ? position.altitude : null,
         timestamp: position.timestamp,
       ),
       accuracyMeters: position.accuracy,
