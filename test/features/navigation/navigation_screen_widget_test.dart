@@ -53,6 +53,41 @@ void main() {
     },
   );
 
+  test('a terminal GPS event during start is not overwritten', () async {
+    final database = AppDatabase.memory();
+    final engine = _FakeNavigationEngine(endDuringStart: true);
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(database),
+        navigationEngineProvider.overrideWithValue(engine),
+        navigationFeedbackProvider.overrideWithValue(
+          const _SilentNavigationFeedback(),
+        ),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await engine.dispose();
+      await database.close();
+    });
+    const route = RoutePlan(
+      geometry: [
+        GeoPoint(latitude: 45, longitude: 11),
+        GeoPoint(latitude: 45, longitude: 11.01),
+      ],
+      distanceMeters: 786,
+      ascentMeters: 0,
+      descentMeters: 0,
+      estimatedDuration: Duration(minutes: 10),
+      profile: RouteProfile.hiking,
+    );
+    await container.read(activeNavigationProvider.notifier).start(route, 'en');
+    final state = container.read(activeNavigationProvider);
+    expect(state.isActive, isFalse);
+    expect(state.event?.type, NavigationEventType.stopped);
+    expect(state.error, contains('Location updates stopped'));
+  });
+
   testWidgets('navigation starts after localization dependencies are ready', (
     tester,
   ) async {
@@ -95,10 +130,24 @@ void main() {
     expect(find.text('Test route'), findsOneWidget);
     expect(engine.started, isTrue);
     expect(tester.takeException(), isNull);
+
+    engine.endLocationStream();
+    await tester.pump();
+    await tester.pump();
+    expect(
+      find.text('Posizione temporaneamente non disponibile'),
+      findsOneWidget,
+    );
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }
 
 class _FakeNavigationEngine implements NavigationEngine {
+  _FakeNavigationEngine({this.endDuringStart = false});
+
+  final bool endDuringStart;
+
   final StreamController<NavigationEvent> _controller =
       StreamController<NavigationEvent>.broadcast();
 
@@ -106,6 +155,11 @@ class _FakeNavigationEngine implements NavigationEngine {
 
   @override
   Stream<NavigationEvent> get events => _controller.stream;
+
+  void endLocationStream() {
+    _controller.add(const NavigationEvent(type: NavigationEventType.stopped));
+    _controller.addError(StateError('Location updates stopped'));
+  }
 
   @override
   Future<void> start(
@@ -120,6 +174,11 @@ class _FakeNavigationEngine implements NavigationEngine {
         remainingMeters: route.distanceMeters,
       ),
     );
+    if (endDuringStart) {
+      endLocationStream();
+      // Deliberately deliver the events before the start Future completes.
+      await Future<void>.delayed(Duration.zero);
+    }
   }
 
   @override
