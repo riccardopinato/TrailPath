@@ -383,13 +383,28 @@ class GeolocatorTrackRecorder implements TrackRecorder {
       return;
     }
 
+    // Reject malformed native fixes before they can contaminate the trace,
+    // metrics, or persisted snapshots. Stale fixes were already ignored above.
+    if (!position.latitude.isFinite ||
+        position.latitude < -90 ||
+        position.latitude > 90 ||
+        !position.longitude.isFinite ||
+        position.longitude < -180 ||
+        position.longitude > 180 ||
+        !position.accuracy.isFinite ||
+        position.accuracy < 0) {
+      _accuracyMeters = null;
+      _currentSpeedMetersPerSecond = null;
+      _emit();
+      return;
+    }
+
     _accuracyMeters = position.accuracy;
     _currentSpeedMetersPerSecond =
         position.speed.isFinite && position.speed >= 0 ? position.speed : null;
 
     final policy = batteryModePolicy(_batteryMode);
-    if (position.accuracy.isFinite &&
-        position.accuracy > policy.maxAcceptedAccuracyMeters) {
+    if (position.accuracy > policy.maxAcceptedAccuracyMeters) {
       _emit();
       return;
     }
