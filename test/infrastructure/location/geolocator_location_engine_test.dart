@@ -67,11 +67,7 @@ void main() {
 
   test('nonfinite optional metadata is normalized without dropping fix', () {
     final sample = GeolocatorLocationEngine.sampleFromNativeFix(
-      _position(
-        altitude: double.nan,
-        heading: double.infinity,
-        speed: -1,
-      ),
+      _position(altitude: double.nan, heading: double.infinity, speed: -1),
     )!;
     expect(sample.point.elevationMeters, isNull);
     expect(sample.headingDegrees, isNull);
@@ -83,9 +79,8 @@ void main() {
     final values = <PositionSample>[];
     final errors = <Object>[];
     final complete = Completer<void>();
-    final subscription = GeolocatorLocationEngine.samplesFromNativeStream(
-      feed.stream,
-    ).listen(
+    final fixes = GeolocatorLocationEngine.samplesFromNativeStream(feed.stream);
+    final subscription = fixes.listen(
       values.add,
       onError: (Object error) => errors.add(error),
       onDone: complete.complete,
