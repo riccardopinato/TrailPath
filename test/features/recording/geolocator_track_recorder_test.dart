@@ -25,10 +25,11 @@ Position samplePosition(
   double latitude,
   double elevationMeters,
   DateTime timestamp, {
+  double longitude = 11,
   double accuracy = 3,
   double speed = 0,
 }) => Position(
-  longitude: 11,
+  longitude: longitude,
   latitude: latitude,
   timestamp: timestamp,
   accuracy: accuracy,
@@ -41,6 +42,100 @@ Position samplePosition(
 );
 
 void main() {
+  recorderTest(
+    'malformed native GPS fixes never enter trace or alter its anchor',
+    () async {
+      final feed = StreamController<Position>.broadcast();
+      final recorder = GeolocatorTrackRecorder(
+        isLocationServiceEnabled: () async => true,
+        checkPermission: () async => LocationPermission.whileInUse,
+        positionStream: (_) => feed.stream,
+      );
+      final events = <TrackRecorderSnapshot>[];
+      final errors = <Object>[];
+      final subscription = recorder.snapshots.listen(
+        events.add,
+        onError: (Object error) => errors.add(error),
+      );
+      addTearDown(() async {
+        await subscription.cancel();
+        await recorder.dispose();
+        await closeFeed(feed);
+      });
+
+      await recorder.start();
+      final first = DateTime.utc(2026, 12, 27);
+      final fresh = first.add(const Duration(seconds: 20));
+      feed.add(samplePosition(45, 100, first, speed: 2));
+      await settleEvents();
+      final anchor = events.last.points.single;
+      final invalid = [
+        samplePosition(double.nan, 200, fresh),
+        samplePosition(double.infinity, 200, fresh),
+        samplePosition(90.01, 200, fresh),
+        samplePosition(-90.01, 200, fresh),
+        samplePosition(45, 200, fresh, longitude: double.nan),
+        samplePosition(45, 200, fresh, longitude: double.negativeInfinity),
+        samplePosition(45, 200, fresh, longitude: 180.01),
+        samplePosition(45, 200, fresh, longitude: -180.01),
+        samplePosition(45, 200, fresh, accuracy: double.nan),
+        samplePosition(45, 200, fresh, accuracy: double.infinity),
+        samplePosition(45, 200, fresh, accuracy: -1),
+      ];
+      for (final position in invalid) {
+        feed.add(position);
+        await settleEvents();
+        expect(events.last.points, [anchor]);
+        expect(events.last.distanceMeters, 0);
+        expect(events.last.ascentMeters, 0);
+        expect(events.last.accuracyMeters, isNull);
+        expect(events.last.currentSpeedMetersPerSecond, isNull);
+        expect(events.last.status, TrackRecorderStatus.recording);
+        expect(errors, isEmpty);
+      }
+
+      // Rejection does not advance the ordering boundary. A valid fix at
+      // exactly the same timestamp can still extend the original segment.
+      feed.add(samplePosition(45.0001, 105, fresh, accuracy: 0, speed: 3));
+      await settleEvents();
+      final valid = events.last;
+      expect(valid.points, hasLength(2));
+      expect(
+        valid.distanceMeters,
+        closeTo(haversineMeters(anchor, valid.points.last), 0.001),
+      );
+      expect(valid.ascentMeters, 5);
+      expect(valid.accuracyMeters, 0);
+      expect(valid.currentSpeedMetersPerSecond, 3);
+
+      // A stale malformed fix must not overwrite newer valid telemetry.
+      feed.add(samplePosition(double.nan, 200, first));
+      await settleEvents();
+      expect(events.last.accuracyMeters, 0);
+      expect(events.last.currentSpeedMetersPerSecond, 3);
+
+      // Valid low-quality telemetry remains visible, but is not recorded.
+      feed.add(
+        samplePosition(
+          45.0002,
+          200,
+          fresh.add(const Duration(seconds: 20)),
+          accuracy: 10000,
+          speed: 4,
+        ),
+      );
+      await settleEvents();
+      expect(events.last.points, valid.points);
+      expect(events.last.accuracyMeters, 10000);
+      expect(events.last.currentSpeedMetersPerSecond, 4);
+      final completed = await recorder.stop();
+      expect(completed.points, valid.points);
+      expect(completed.distanceMeters, valid.distanceMeters);
+      expect(completed.ascentMeters, valid.ascentMeters);
+      expect(errors, isEmpty);
+    },
+  );
+
   recorderTest(
     'GPS failure pauses the same trace until explicit resume',
     () async {
