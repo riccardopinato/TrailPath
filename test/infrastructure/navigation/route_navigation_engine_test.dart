@@ -117,6 +117,261 @@ void main() {
 
     expect(events.any((e) => e.type == NavigationEventType.arrived), isTrue);
   });
+  test('closed loop cannot arrive from jitter at its starting point', () async {
+    final location = _FakeLocationEngine();
+    final engine = RouteNavigationEngine(locationEngine: location);
+    addTearDown(engine.dispose);
+    const start = GeoPoint(latitude: 45, longitude: 11);
+    const east = GeoPoint(latitude: 45, longitude: 11.002);
+    const northEast = GeoPoint(latitude: 45.002, longitude: 11.002);
+    const north = GeoPoint(latitude: 45.002, longitude: 11);
+    const route = RoutePlan(
+      geometry: [start, east, northEast, north, start],
+      distanceMeters: 760,
+      ascentMeters: 0,
+      descentMeters: 0,
+      estimatedDuration: Duration(minutes: 10),
+      profile: RouteProfile.hiking,
+    );
+    final events = <NavigationEvent>[];
+    final sub = engine.events.listen(events.add);
+    addTearDown(sub.cancel);
+    await engine.start(route);
+
+    // This point is exactly on the final leg, not the first leg. A closest-
+    // segment-only projection used to report nearly-complete progress.
+    await _fix(location, const GeoPoint(latitude: 45.00008, longitude: 11));
+    expect(events.last.type, isNot(NavigationEventType.arrived));
+    expect(events.last.progressMeters, lessThan(30));
+    await _fix(location, start);
+    expect(events.where((e) => e.type == NavigationEventType.arrived), isEmpty);
+
+    for (final point in [east, northEast, north, start]) {
+      await _fix(location, point);
+    }
+    expect(events.last.type, NavigationEventType.arrived);
+    expect(events.last.remainingMeters, lessThan(5));
+    await _fix(location, start);
+    expect(
+      events.where((e) => e.type == NavigationEventType.arrived),
+      hasLength(1),
+    );
+
+    // Reusing the engine must not carry a previous route's completion state.
+    await engine.start(route);
+    await _fix(location, start);
+    expect(events.last.type, isNot(NavigationEventType.arrived));
+    expect(events.last.progressMeters, lessThan(30));
+  });
+
+  test(
+    'out-and-back follows the return leg through overlapping geometry',
+    () async {
+      final location = _FakeLocationEngine();
+      final engine = RouteNavigationEngine(locationEngine: location);
+      addTearDown(engine.dispose);
+      const start = GeoPoint(latitude: 45, longitude: 11);
+      const middle = GeoPoint(latitude: 45, longitude: 11.001);
+      const turn = GeoPoint(latitude: 45, longitude: 11.002);
+      const route = RoutePlan(
+        geometry: [start, turn, start],
+        distanceMeters: 314,
+        ascentMeters: 0,
+        descentMeters: 0,
+        estimatedDuration: Duration(minutes: 10),
+        profile: RouteProfile.hiking,
+      );
+      final events = <NavigationEvent>[];
+      final sub = engine.events.listen(events.add);
+      addTearDown(sub.cancel);
+      await engine.start(route);
+
+      await _fix(location, start);
+      await _fix(location, middle);
+      final outbound = events.last.progressMeters;
+      expect(outbound, lessThan(100));
+      await _fix(location, middle);
+      expect(events.last.progressMeters, closeTo(outbound, 1));
+      expect(
+        events.where((e) => e.type == NavigationEventType.arrived),
+        isEmpty,
+      );
+
+      await _fix(location, turn);
+      await engine.setBatteryMode(BatteryMode.saver);
+      await _fix(location, middle);
+      expect(events.last.progressMeters, greaterThan(200));
+      expect(events.last.type, isNot(NavigationEventType.arrived));
+      await _fix(location, start);
+      expect(events.last.type, NavigationEventType.arrived);
+    },
+  );
+
+  test('stationary uncertainty cannot complete a tiny closed route', () async {
+    final location = _FakeLocationEngine();
+    final engine = RouteNavigationEngine(locationEngine: location);
+    addTearDown(engine.dispose);
+    const start = GeoPoint(latitude: 45, longitude: 11);
+    const east = GeoPoint(latitude: 45, longitude: 11.00005);
+    const northEast = GeoPoint(latitude: 45.000035, longitude: 11.00005);
+    const north = GeoPoint(latitude: 45.000035, longitude: 11);
+    const route = RoutePlan(
+      geometry: [start, east, northEast, north, start],
+      distanceMeters: 15.646,
+      ascentMeters: 0,
+      descentMeters: 0,
+      estimatedDuration: Duration(minutes: 1),
+      profile: RouteProfile.hiking,
+    );
+    final events = <NavigationEvent>[];
+    final sub = engine.events.listen(events.add);
+    addTearDown(sub.cancel);
+    await engine.start(route);
+
+    // Every fix lies within the first fix's combined accuracy radius.
+    // Repeated stationary jitter must not accumulate route progress.
+    for (final point in [start, east, start, east, northEast, north, start]) {
+      await _fix(location, point);
+      expect(events.last.progressMeters, closeTo(0, 0.1));
+    }
+    expect(events.where((e) => e.type == NavigationEventType.arrived), isEmpty);
+
+    // A finish within the uncertainty of the start is not an open endpoint
+    // simply because the coordinates are slightly different.
+    const nearStart = GeoPoint(latitude: 45, longitude: 11.00001);
+    const almostClosed = RoutePlan(
+      geometry: [start, east, northEast, north, nearStart],
+      distanceMeters: 15.725,
+      ascentMeters: 0,
+      descentMeters: 0,
+      estimatedDuration: Duration(minutes: 1),
+      profile: RouteProfile.hiking,
+    );
+    await engine.start(almostClosed);
+    for (final point in [start, east, start, northEast, north, nearStart]) {
+      await _fix(location, point);
+      expect(events.last.progressMeters, closeTo(0, 0.1));
+    }
+    expect(events.where((e) => e.type == NavigationEventType.arrived), isEmpty);
+  });
+
+  test('sub-threshold fixes preserve the anchor until real movement', () async {
+    final location = _FakeLocationEngine();
+    final engine = RouteNavigationEngine(locationEngine: location);
+    addTearDown(engine.dispose);
+    const start = GeoPoint(latitude: 45, longitude: 11);
+    const turn = GeoPoint(latitude: 45, longitude: 11.002);
+    const route = RoutePlan(
+      geometry: [start, turn, start],
+      distanceMeters: 314,
+      ascentMeters: 0,
+      descentMeters: 0,
+      estimatedDuration: Duration(minutes: 10),
+      profile: RouteProfile.hiking,
+    );
+    final events = <NavigationEvent>[];
+    final sub = engine.events.listen(events.add);
+    addTearDown(sub.cancel);
+    await engine.start(route);
+
+    await _fix(location, start);
+    await _fix(location, const GeoPoint(latitude: 45, longitude: 11.00005));
+    await _fix(location, const GeoPoint(latitude: 45, longitude: 11.00010));
+    expect(events.last.progressMeters, closeTo(0, 0.1));
+    await _fix(location, const GeoPoint(latitude: 45, longitude: 11.00015));
+    expect(events.last.progressMeters, greaterThan(10));
+    expect(events.where((e) => e.type == NavigationEventType.arrived), isEmpty);
+  });
+
+  test('a sparse GPS gap re-anchors on an unambiguous route section', () async {
+    final location = _FakeLocationEngine();
+    final engine = RouteNavigationEngine(locationEngine: location);
+    addTearDown(engine.dispose);
+    const start = GeoPoint(latitude: 45, longitude: 11);
+    const rejoin = GeoPoint(latitude: 45.002, longitude: 11);
+    const end = GeoPoint(latitude: 45.003, longitude: 11);
+    const route = RoutePlan(
+      geometry: [
+        start,
+        GeoPoint(latitude: 45, longitude: 11.02),
+        GeoPoint(latitude: 45.002, longitude: 11.02),
+        rejoin,
+        end,
+      ],
+      distanceMeters: 3479,
+      ascentMeters: 0,
+      descentMeters: 0,
+      estimatedDuration: Duration(minutes: 30),
+      profile: RouteProfile.hiking,
+    );
+    final events = <NavigationEvent>[];
+    final sub = engine.events.listen(events.add);
+    addTearDown(sub.cancel);
+    await engine.start(route);
+
+    await _fix(location, start);
+    // The chord is short even though route distance is long. A unique fix
+    // can re-anchor navigation after a gap without claiming traversal.
+    await _fix(location, rejoin);
+    expect(events.last.progressMeters, greaterThan(3300));
+    expect(events.last.type, isNot(NavigationEventType.arrived));
+    await _fix(location, end);
+    expect(events.last.type, NavigationEventType.arrived);
+  });
+
+  test('poor accuracy cannot confirm arrival until a reliable fix', () async {
+    final location = _FakeLocationEngine();
+    final engine = RouteNavigationEngine(locationEngine: location);
+    addTearDown(engine.dispose);
+    const end = GeoPoint(latitude: 45, longitude: 11.01);
+    const route = RoutePlan(
+      geometry: [GeoPoint(latitude: 45, longitude: 11), end],
+      distanceMeters: 786,
+      ascentMeters: 0,
+      descentMeters: 0,
+      estimatedDuration: Duration(minutes: 10),
+      profile: RouteProfile.hiking,
+    );
+    final events = <NavigationEvent>[];
+    final sub = engine.events.listen(events.add);
+    addTearDown(sub.cancel);
+    await engine.start(route);
+
+    await _fix(location, end, accuracy: 35);
+    expect(events.where((e) => e.type == NavigationEventType.arrived), isEmpty);
+    await _fix(location, end);
+    expect(events.last.type, NavigationEventType.arrived);
+  });
+
+  test('off-route detour can rejoin an unambiguous section', () async {
+    final location = _FakeLocationEngine();
+    final engine = RouteNavigationEngine(locationEngine: location);
+    addTearDown(engine.dispose);
+    const start = GeoPoint(latitude: 45, longitude: 11);
+    const end = GeoPoint(latitude: 45, longitude: 11.01);
+    const route = RoutePlan(
+      geometry: [start, end],
+      distanceMeters: 786,
+      ascentMeters: 0,
+      descentMeters: 0,
+      estimatedDuration: Duration(minutes: 10),
+      profile: RouteProfile.hiking,
+    );
+    final events = <NavigationEvent>[];
+    final sub = engine.events.listen(events.add);
+    addTearDown(sub.cancel);
+    await engine.start(route);
+
+    await _fix(location, start);
+    await _fix(location, const GeoPoint(latitude: 45.001, longitude: 11.008));
+    expect(events.last.type, NavigationEventType.offRoute);
+    await _fix(location, const GeoPoint(latitude: 45, longitude: 11.008));
+    expect(events.last.type, NavigationEventType.backOnRoute);
+    expect(events.last.progressMeters, greaterThan(600));
+    await _fix(location, end);
+    expect(events.last.type, NavigationEventType.arrived);
+  });
+
   test('rapid battery-mode changes keep the latest GPS mode', () async {
     final location = _FakeLocationEngine();
     final engine = RouteNavigationEngine(locationEngine: location);
@@ -169,6 +424,15 @@ void main() {
 
     expect(location.watchCalls, 0);
   });
+}
+
+Future<void> _fix(
+  _FakeLocationEngine location,
+  GeoPoint point, {
+  double accuracy = 5,
+}) async {
+  location.add(PositionSample(point: point, accuracyMeters: accuracy));
+  await Future<void>.delayed(Duration.zero);
 }
 
 class _FakeLocationEngine implements LocationEngine {

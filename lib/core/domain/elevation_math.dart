@@ -75,3 +75,44 @@ ElevationProfile buildElevationProfile(
     source: source,
   );
 }
+
+/// Select the nearest measured sample by the chart's cumulative-distance
+/// coordinate, not by its index: GPX samples need not be evenly spaced.
+int? nearestElevationSampleIndex(ElevationProfile profile, double fraction) {
+  final samples = profile.samples;
+  if (!profile.isAvailable ||
+      samples.length < 2 ||
+      !fraction.isFinite ||
+      samples.any(
+        (sample) =>
+            !sample.distanceMeters.isFinite ||
+            sample.point.elevationMeters?.isFinite != true,
+      )) {
+    return null;
+  }
+  final totalDistance = samples.last.distanceMeters;
+  if (totalDistance <= 0) return null;
+  final normalized = fraction.clamp(0.0, 1.0).toDouble();
+  if (normalized == 0) return 0;
+  if (normalized == 1) return samples.length - 1;
+  final target = normalized * totalDistance;
+
+  // Lower bound on the ordered cumulative distances produced by
+  // buildElevationProfile; the prior sample wins a tie.
+  var low = 0;
+  var high = samples.length - 1;
+  while (low < high) {
+    final mid = (low + high) ~/ 2;
+    if (samples[mid].distanceMeters < target) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  if (low == 0) return 0;
+  final previous = samples[low - 1];
+  final next = samples[low];
+  return target - previous.distanceMeters <= next.distanceMeters - target
+      ? low - 1
+      : low;
+}

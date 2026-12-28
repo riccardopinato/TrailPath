@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:trail_path/core/domain/elevation_math.dart';
 import 'package:trail_path/core/domain/models.dart';
 import 'package:trail_path/core/localization/app_localizations.dart';
 import 'package:trail_path/features/planner/application/route_planner_controller.dart';
@@ -119,6 +120,105 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(save);
       expect(saves, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'elevation inspection selects distance and focuses the same point',
+    (tester) async {
+      tester.view.physicalSize = const Size(600, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      const strings = AppLocalizations(Locale('en'));
+      const a = GeoPoint(latitude: 45, longitude: 11, elevationMeters: 100);
+      const b = GeoPoint(latitude: 45.001, longitude: 11, elevationMeters: 140);
+      const c = GeoPoint(latitude: 45.01, longitude: 11, elevationMeters: 120);
+      final focused = <ElevationSample>[];
+
+      Future<void> pumpCard(List<GeoPoint> points) async {
+        final profile = buildElevationProfile(points, source: 'synthetic GPX');
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.bottomCenter,
+                child: PlannerCard(
+                  strings: strings,
+                  planner: RoutePlannerState(
+                    points: points,
+                    geometry: points,
+                    distanceMeters: profile.samples.last.distanceMeters,
+                    isSnapped: true,
+                    elevationProfile: profile,
+                  ),
+                  position: null,
+                  locationReady: true,
+                  onProfileChanged: (_) {},
+                  selectedWaypointIndex: null,
+                  routeSelected: false,
+                  draggingFeature: false,
+                  onRemoveWaypoint: null,
+                  onMoveEarlier: null,
+                  onMoveLater: null,
+                  onClear: () {},
+                  onImport: () {},
+                  onShare: () {},
+                  onSave: () {},
+                  onElevationSampleFocused: focused.add,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await pumpCard([a, b, c]);
+      final chart = find.byKey(const ValueKey('elevation-profile-chart'));
+      await tester.ensureVisible(chart);
+      await tester.pumpAndSettle();
+      final chartSemantics = find.ancestor(
+        of: chart,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is Semantics &&
+              widget.properties.label == strings.elevationProfile,
+        ),
+      );
+      final initial = tester.widget<Semantics>(chartSemantics).properties;
+      expect(initial.value, endsWith('100 m'));
+      expect(initial.increasedValue, endsWith('140 m'));
+      expect(initial.decreasedValue, isNull);
+      expect(initial.onIncrease, isNotNull);
+      expect(initial.onDecrease, isNull);
+      final rect = tester.getRect(chart);
+      await tester.tapAt(Offset(rect.left + rect.width * 0.1, rect.center.dy));
+      await tester.pumpAndSettle();
+      expect(find.text('140 m'), findsOneWidget);
+      final middle = tester.widget<Semantics>(chartSemantics).properties;
+      expect(middle.value, endsWith('140 m'));
+      expect(middle.increasedValue, endsWith('120 m'));
+      expect(middle.decreasedValue, endsWith('100 m'));
+      expect(middle.onIncrease, isNotNull);
+      expect(middle.onDecrease, isNotNull);
+      final focus = find.text(strings.showElevationOnMap);
+      await tester.ensureVisible(focus);
+      await tester.pumpAndSettle();
+      await tester.tap(focus);
+      expect(focused.single.point, b);
+      expect(focused.single.point.elevationMeters, 140);
+
+      // Replacing geometry with a different profile of the same sample count
+      // must clear the old selection/focus action rather than reuse its index.
+      await pumpCard([
+        a,
+        const GeoPoint(latitude: 45.002, longitude: 11, elevationMeters: 170),
+        c,
+      ]);
+      expect(focus, findsNothing);
+      expect(focused, hasLength(1));
       expect(tester.takeException(), isNull);
     },
   );

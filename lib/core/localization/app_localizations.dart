@@ -93,6 +93,7 @@ class AppLocalizations {
   String get moveWaypointEarlier => _value('moveWaypointEarlier');
   String get moveWaypointLater => _value('moveWaypointLater');
   String get elevationProfile => _value('elevationProfile');
+  String get showElevationOnMap => _value('showElevationOnMap');
   String get elevation => _value('elevation');
   String get descent => _value('descent');
   String get grade => _value('grade');
@@ -311,6 +312,7 @@ class AppLocalizations {
       'moveWaypointEarlier': 'Sposta tappa prima',
       'moveWaypointLater': 'Sposta tappa dopo',
       'elevationProfile': 'Profilo altimetrico',
+      'showElevationOnMap': 'Mostra il punto sulla mappa',
       'elevation': 'Quota',
       'descent': 'Discesa',
       'grade': 'Pendenza',
@@ -502,6 +504,7 @@ class AppLocalizations {
       'moveWaypointEarlier': 'Move waypoint earlier',
       'moveWaypointLater': 'Move waypoint later',
       'elevationProfile': 'Elevation profile',
+      'showElevationOnMap': 'Show this point on the map',
       'elevation': 'Elevation',
       'descent': 'Descent',
       'grade': 'Grade',
@@ -691,6 +694,7 @@ class AppLocalizations {
       'moveWaypointEarlier': 'Mover punto antes',
       'moveWaypointLater': 'Mover punto después',
       'elevationProfile': 'Perfil de elevación',
+      'showElevationOnMap': 'Mostrar este punto en el mapa',
       'elevation': 'Altitud',
       'descent': 'Descenso',
       'grade': 'Pendiente',
@@ -882,6 +886,7 @@ class AppLocalizations {
       'moveWaypointEarlier': 'Déplacer le point avant',
       'moveWaypointLater': 'Déplacer le point après',
       'elevationProfile': 'Profil altimétrique',
+      'showElevationOnMap': 'Afficher ce point sur la carte',
       'elevation': 'Altitude',
       'descent': 'Descente',
       'grade': 'Pente',
@@ -1073,6 +1078,7 @@ class AppLocalizations {
       'moveWaypointEarlier': 'Mover ponto para antes',
       'moveWaypointLater': 'Mover ponto para depois',
       'elevationProfile': 'Perfil de elevação',
+      'showElevationOnMap': 'Mostrar este ponto no mapa',
       'elevation': 'Altitude',
       'descent': 'Descida',
       'grade': 'Inclinação',

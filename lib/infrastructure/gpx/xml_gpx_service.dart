@@ -122,22 +122,33 @@ class XmlGpxService implements GpxService {
   }
 
   List<GeoPoint> _parsePoints(XmlElement root, String localName) {
+    final elements = root.descendants
+        .whereType<XmlElement>()
+        .where((element) => element.name.local == localName)
+        .toList(growable: false);
+    // Fewer than two source points cannot be the selected route. Preserve
+    // fallback precedence without rejecting malformed unrelated fragments.
+    if (elements.length < 2) {
+      return const [];
+    }
+
     final points = <GeoPoint>[];
-
-    for (final element in root.descendants.whereType<XmlElement>()) {
-      if (element.name.local != localName) {
-        continue;
-      }
-
+    for (final element in elements) {
       final latitude = double.tryParse(element.getAttribute('lat') ?? '');
       final longitude = double.tryParse(element.getAttribute('lon') ?? '');
       if (latitude == null ||
           longitude == null ||
+          !latitude.isFinite ||
+          !longitude.isFinite ||
           latitude < -90 ||
           latitude > 90 ||
           longitude < -180 ||
           longitude > 180) {
-        continue;
+        // Do not silently connect the surrounding points across an invalid
+        // coordinate: doing so invents route geometry and can hide a gap.
+        throw const GpxException(
+          'The GPX file contains an invalid route coordinate.',
+        );
       }
 
       double? elevation;
@@ -146,7 +157,10 @@ class XmlGpxService implements GpxService {
       for (final child in element.childElements) {
         switch (child.name.local) {
           case 'ele':
-            elevation = double.tryParse(child.innerText.trim());
+            final parsed = double.tryParse(child.innerText.trim());
+            // Missing or malformed optional altitude is unknown, not zero
+            // metres and never a non-finite numeric elevation.
+            elevation = parsed != null && parsed.isFinite ? parsed : null;
           case 'time':
             timestamp = DateTime.tryParse(child.innerText.trim());
         }

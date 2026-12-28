@@ -27,8 +27,9 @@ class RecordingState {
     this.isCheckingRecovery = false,
     this.isFinishing = false,
     this.pendingName,
-    this.error,
-  });
+    String? error,
+    this.draftPersistenceError,
+  }) : _operationError = error;
 
   final TrackRecorderSnapshot snapshot;
   final RouteProfile profile;
@@ -37,7 +38,18 @@ class RecordingState {
   final bool isCheckingRecovery;
   final bool isFinishing;
   final String? pendingName;
-  final String? error;
+  final String? _operationError;
+  final String? draftPersistenceError;
+
+  // A new GPS/ticker snapshot cannot acknowledge a failed disk write.
+  // Keep the storage warning distinct from transient operation errors.
+  String? get error {
+    final operation = _operationError;
+    final storage = draftPersistenceError;
+    if (operation == null) return storage;
+    if (storage == null) return operation;
+    return '$operation\n$storage';
+  }
 
   bool get isActive =>
       snapshot.status == TrackRecorderStatus.recording ||
@@ -57,6 +69,8 @@ class RecordingState {
     String? pendingName,
     String? error,
     bool clearError = false,
+    String? draftPersistenceError,
+    bool clearDraftPersistenceError = false,
   }) {
     return RecordingState(
       snapshot: snapshot ?? this.snapshot,
@@ -66,7 +80,10 @@ class RecordingState {
       isCheckingRecovery: isCheckingRecovery ?? this.isCheckingRecovery,
       isFinishing: isFinishing ?? this.isFinishing,
       pendingName: pendingName ?? this.pendingName,
-      error: clearError ? null : error ?? this.error,
+      error: clearError ? null : error ?? _operationError,
+      draftPersistenceError: clearDraftPersistenceError
+          ? null
+          : draftPersistenceError ?? this.draftPersistenceError,
     );
   }
 }
@@ -80,6 +97,8 @@ class RecordingController extends Notifier<RecordingState> {
   bool _recoveryChecked = false;
   bool _starting = false;
   bool _recordingTransition = false;
+  bool _suspendAutosave = false;
+  String? _activeDraftId;
   late TrackRecorder _recorder;
   late AppDatabase _database;
 
@@ -133,7 +152,8 @@ class RecordingController extends Notifier<RecordingState> {
       if (!ref.mounted) {
         return;
       }
-      await _bindRecorder();
+      _activeDraftId = activity.id;
+      await _bindRecorder(activity.id);
       if (!ref.mounted) {
         return;
       }
@@ -149,8 +169,10 @@ class RecordingController extends Notifier<RecordingState> {
         hasRecoveredDraft: true,
         isCheckingRecovery: false,
         clearError: true,
+        clearDraftPersistenceError: true,
       );
     } on Object catch (error) {
+      _activeDraftId = null;
       if (ref.mounted) {
         state = state.copyWith(
           isCheckingRecovery: false,
@@ -208,10 +230,12 @@ class RecordingController extends Notifier<RecordingState> {
         return;
       }
 
+      _activeDraftId = activityId;
       state = state.copyWith(
         activityId: activityId,
         hasRecoveredDraft: false,
         clearError: true,
+        clearDraftPersistenceError: true,
       );
 
       await _recorder.setBatteryMode(batteryMode);
@@ -220,19 +244,25 @@ class RecordingController extends Notifier<RecordingState> {
         return;
       }
 
-      await _bindRecorder();
+      await _bindRecorder(activityId);
       if (!ref.mounted) {
         await _safeDiscardDraft(activityId);
         return;
       }
       await _recorder.start();
     } on Object catch (error) {
+      // Revoke this draft before draining outstanding writes. A failed
+      // platform startup cannot carry its snapshot or persistence fault into
+      // the next activity, nor allow an old queued update after discard.
+      _activeDraftId = null;
+      if (ref.mounted) {
+        state = RecordingState(profile: state.profile, error: error.toString());
+      }
+      await _persistChain;
       if (activityId != null) {
         await _safeDiscardDraft(activityId);
       }
-      if (ref.mounted) {
-        state = state.copyWith(clearActivityId: true, error: error.toString());
-      }
+      _resetPersistenceState(markRecoveryChecked: false);
     } finally {
       _starting = false;
     }
@@ -246,52 +276,49 @@ class RecordingController extends Notifier<RecordingState> {
       return;
     }
     _recordingTransition = true;
+    _suspendAutosave = true;
     try {
       final activityId = state.activityId;
-      final current = state.snapshot;
-
-      // Persist a paused checkpoint before exposing the paused recorder state.
-      // This closes the kill/restart race where Android could terminate the
-      // process immediately after the UI changed to "Resume" but before the
-      // asynchronous autosave reached SQLite. This write is awaited directly
-      // so a database failure cannot be swallowed by the background autosave
-      // chain while the UI still transitions to paused.
       if (activityId != null) {
-        final checkpoint = TrackRecorderSnapshot(
-          status: TrackRecorderStatus.paused,
-          points: current.points,
-          distanceMeters: current.distanceMeters,
-          ascentMeters: current.ascentMeters,
-          elapsed: current.elapsed,
-          currentSpeedMetersPerSecond: current.currentSpeedMetersPerSecond,
-          accuracyMeters: current.accuracyMeters,
+        // Queue the checkpoint behind existing writes and capture the latest
+        // live snapshot at execution, not before waiting for SQLite. Suppress
+        // routine writes until the explicit pause transition is complete.
+        final confirmed = await _queuePersist(
+          activityId: activityId,
+          snapshot: () => _asPaused(state.snapshot),
+          markCheckpoint: true,
         );
-
-        await _persistChain;
-        try {
-          await _database.updateActivityDraft(
-            activityId: activityId,
-            snapshot: checkpoint,
-          );
-        } on Object catch (error) {
-          if (ref.mounted) {
-            state = state.copyWith(error: error.toString());
-          }
-          return;
-        }
-
-        if (!ref.mounted) {
+        if (!confirmed || !ref.mounted || _activeDraftId != activityId) {
           return;
         }
       }
 
       await _recorder.pause();
-      if (ref.mounted) {
-        await _flushAutosave();
+      if (ref.mounted && activityId != null && _activeDraftId == activityId) {
+        // Capture any fixes delivered while the checkpoint was being written.
+        // Never allow a late routine recording snapshot to undo this pause.
+        await _queuePersist(
+          activityId: activityId,
+          snapshot: () => _asPaused(state.snapshot),
+          markCheckpoint: true,
+        );
       }
     } finally {
+      _suspendAutosave = false;
       _recordingTransition = false;
     }
+  }
+
+  TrackRecorderSnapshot _asPaused(TrackRecorderSnapshot current) {
+    return TrackRecorderSnapshot(
+      status: TrackRecorderStatus.paused,
+      points: current.points,
+      distanceMeters: current.distanceMeters,
+      ascentMeters: current.ascentMeters,
+      elapsed: current.elapsed,
+      currentSpeedMetersPerSecond: current.currentSpeedMetersPerSecond,
+      accuracyMeters: current.accuracyMeters,
+    );
   }
 
   Future<void> resume() async {
@@ -361,28 +388,31 @@ class RecordingController extends Notifier<RecordingState> {
 
       if (completed.points.length < 2) {
         await _database.discardActivityDraft(activityId);
+        _resetPersistenceState();
         if (ref.mounted) {
           state = RecordingState(profile: profile);
-          _resetPersistenceState();
         }
         return false;
       }
 
       // Persist the final trace as a recoverable draft before the terminal
       // write, so a failed finalization does not leave only an older autosave.
-      await _database.updateActivityDraft(
+      final confirmed = await _queuePersist(
         activityId: activityId,
-        snapshot: completed,
+        snapshot: () => completed,
       );
+      if (!confirmed) {
+        throw StateError('Final recording draft was not confirmed.');
+      }
       await _database.completeActivity(
         activityId: activityId,
         name: safeName,
         snapshot: completed,
       );
 
+      _resetPersistenceState();
       if (ref.mounted) {
         state = RecordingState(profile: profile);
-        _resetPersistenceState();
       }
       return true;
     } on Object catch (error) {
@@ -405,6 +435,7 @@ class RecordingController extends Notifier<RecordingState> {
       return;
     }
     _recordingTransition = true;
+    _suspendAutosave = true;
     final activityId = state.activityId;
     final profile = state.profile;
     try {
@@ -419,20 +450,21 @@ class RecordingController extends Notifier<RecordingState> {
       if (activityId != null) {
         await _database.discardActivityDraft(activityId);
       }
+      _resetPersistenceState();
       if (ref.mounted) {
         state = RecordingState(profile: profile);
-        _resetPersistenceState();
       }
     } on Object catch (error) {
       if (ref.mounted) {
         state = state.copyWith(error: error.toString());
       }
     } finally {
+      _suspendAutosave = false;
       _recordingTransition = false;
     }
   }
 
-  Future<void> _bindRecorder() async {
+  Future<void> _bindRecorder(String activityId) async {
     await _subscription?.cancel();
     if (!ref.mounted) {
       return;
@@ -440,7 +472,8 @@ class RecordingController extends Notifier<RecordingState> {
     _subscription = _recorder.snapshots.listen(
       (snapshot) {
         if (!ref.mounted ||
-            state.activityId == null ||
+            _activeDraftId != activityId ||
+            state.activityId != activityId ||
             state.isFinishing ||
             state.hasPendingSave) {
           return;
@@ -449,7 +482,11 @@ class RecordingController extends Notifier<RecordingState> {
         _scheduleAutosave(snapshot);
       },
       onError: (Object error, StackTrace stackTrace) {
-        if (ref.mounted && !state.isFinishing && !state.hasPendingSave) {
+        if (ref.mounted &&
+            _activeDraftId == activityId &&
+            state.activityId == activityId &&
+            !state.isFinishing &&
+            !state.hasPendingSave) {
           state = state.copyWith(error: error.toString());
         }
       },
@@ -458,7 +495,8 @@ class RecordingController extends Notifier<RecordingState> {
 
   void _scheduleAutosave(TrackRecorderSnapshot snapshot) {
     final activityId = state.activityId;
-    if (activityId == null ||
+    if (_suspendAutosave ||
+        activityId == null ||
         snapshot.status == TrackRecorderStatus.idle ||
         snapshot.status == TrackRecorderStatus.completed) {
       return;
@@ -479,36 +517,56 @@ class RecordingController extends Notifier<RecordingState> {
     _lastPersistedPointCount = snapshot.points.length;
     _lastPersistedStatus = snapshot.status;
 
-    _queuePersist(activityId: activityId, snapshot: snapshot);
+    unawaited(_queuePersist(activityId: activityId, snapshot: () => snapshot));
   }
 
-  Future<void> _flushAutosave() async {
-    final activityId = state.activityId;
-    if (activityId == null) {
-      return;
-    }
-
-    final snapshot = state.snapshot;
-    _queuePersist(activityId: activityId, snapshot: snapshot);
-    await _persistChain;
-  }
-
-  void _queuePersist({
+  /// Serialize all draft updates and acknowledge only an actual matching row.
+  /// Evaluate the snapshot supplier inside the queue for transition barriers.
+  Future<bool> _queuePersist({
     required String activityId,
-    required TrackRecorderSnapshot snapshot,
+    required TrackRecorderSnapshot Function() snapshot,
+    bool markCheckpoint = false,
   }) {
-    _persistChain = _persistChain
-        .then(
-          (_) => _database.updateActivityDraft(
-            activityId: activityId,
-            snapshot: snapshot,
-          ),
-        )
-        .catchError((Object error, StackTrace stackTrace) {
-          if (ref.mounted) {
-            state = state.copyWith(error: error.toString());
+    final write = _persistChain.then((_) async {
+      if (_activeDraftId != activityId) return false;
+      try {
+        final persistedSnapshot = snapshot();
+        final confirmed = await _database.updateActivityDraft(
+          activityId: activityId,
+          snapshot: persistedSnapshot,
+        );
+        if (!confirmed) {
+          throw StateError('Activity draft no longer exists or is completed.');
+        }
+        if (_activeDraftId == activityId) {
+          // Explicit pause checkpoints bypass the regular scheduler while
+          // autosaves are suspended. Only their successful same-draft ack
+          // advances this marker, so immediate Resume is a status change.
+          if (markCheckpoint) {
+            _lastPersistedAt = DateTime.now();
+            _lastPersistedPointCount = persistedSnapshot.points.length;
+            _lastPersistedStatus = persistedSnapshot.status;
           }
-        });
+          if (ref.mounted &&
+              state.activityId == activityId &&
+              state.draftPersistenceError != null) {
+            state = state.copyWith(clearDraftPersistenceError: true);
+          }
+        }
+        return true;
+      } on Object catch (error) {
+        if (ref.mounted &&
+            _activeDraftId == activityId &&
+            state.activityId == activityId) {
+          state = state.copyWith(
+            draftPersistenceError: 'Draft autosave not confirmed: $error',
+          );
+        }
+        return false;
+      }
+    });
+    _persistChain = write.then<void>((_) {});
+    return write;
   }
 
   Future<void> _safeDiscardDraft(String activityId) async {
@@ -519,12 +577,13 @@ class RecordingController extends Notifier<RecordingState> {
     }
   }
 
-  void _resetPersistenceState() {
+  void _resetPersistenceState({bool markRecoveryChecked = true}) {
+    _activeDraftId = null;
     _lastPersistedAt = null;
     _lastPersistedPointCount = 0;
     _lastPersistedStatus = null;
     _persistChain = Future<void>.value();
-    _recoveryChecked = true;
+    if (markRecoveryChecked) _recoveryChecked = true;
   }
 }
 

@@ -292,22 +292,25 @@ class AppDatabase extends _$AppDatabase {
     return id;
   }
 
-  Future<void> updateActivityDraft({
+  Future<bool> updateActivityDraft({
     required String activityId,
     required TrackRecorderSnapshot snapshot,
   }) async {
-    await (update(
-      activities,
-    )..where((row) => row.id.equals(activityId) & row.endedAt.isNull())).write(
-      ActivitiesCompanion(
-        updatedAt: Value(DateTime.now()),
-        distanceMeters: Value(snapshot.distanceMeters),
-        ascentMeters: Value(snapshot.ascentMeters),
-        movingSeconds: Value(snapshot.elapsed.inSeconds),
-        encodedGeometry: Value(_encodePoints(snapshot.points)),
-        isPaused: Value(snapshot.status == TrackRecorderStatus.paused),
-      ),
-    );
+    final affected =
+        await (update(
+              activities,
+            )..where((row) => row.id.equals(activityId) & row.endedAt.isNull()))
+            .write(
+              ActivitiesCompanion(
+                updatedAt: Value(DateTime.now()),
+                distanceMeters: Value(snapshot.distanceMeters),
+                ascentMeters: Value(snapshot.ascentMeters),
+                movingSeconds: Value(snapshot.elapsed.inSeconds),
+                encodedGeometry: Value(_encodePoints(snapshot.points)),
+                isPaused: Value(snapshot.status == TrackRecorderStatus.paused),
+              ),
+            );
+    return affected == 1;
   }
 
   Future<void> completeActivity({
