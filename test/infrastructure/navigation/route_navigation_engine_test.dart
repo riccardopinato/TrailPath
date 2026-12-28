@@ -31,6 +31,83 @@ void main() {
     expect(location.watchCalls, 0);
   });
 
+  test('closed GPS stream stops navigation and allows a new session', () async {
+    final location = _FakeLocationEngine();
+    final engine = RouteNavigationEngine(locationEngine: location);
+    final events = <NavigationEvent>[];
+    final errors = <Object>[];
+    final sub = engine.events.listen(events.add, onError: errors.add);
+    addTearDown(() async {
+      await sub.cancel();
+      await engine.dispose();
+      await location.finish();
+    });
+    const route = RoutePlan(
+      geometry: [
+        GeoPoint(latitude: 45, longitude: 11),
+        GeoPoint(latitude: 45, longitude: 11.01),
+      ],
+      distanceMeters: 786,
+      ascentMeters: 0,
+      descentMeters: 0,
+      estimatedDuration: Duration(minutes: 10),
+      profile: RouteProfile.hiking,
+    );
+
+    await engine.start(route);
+    await _fix(location, route.geometry.first);
+    await location.finish();
+    await Future<void>.delayed(Duration.zero);
+    expect(events.last.type, NavigationEventType.stopped);
+    expect(errors.single, isA<StateError>());
+    await engine.setBatteryMode(BatteryMode.saver);
+    expect(location.watchCalls, 1);
+
+    // Reopen with a real replacement stream, then intentionally stop. The
+    // cancellation must not be reported as another unexpected interruption.
+    location.replaceStream();
+    await engine.start(route);
+    await _fix(location, route.geometry.first);
+    expect(events.last.type, NavigationEventType.instruction);
+    await engine.stop();
+    await location.finish();
+    await Future<void>.delayed(Duration.zero);
+    expect(errors, hasLength(1));
+  });
+
+  test('GPS completion after a battery mode change is reported', () async {
+    final location = _FakeLocationEngine();
+    final engine = RouteNavigationEngine(locationEngine: location);
+    final events = <NavigationEvent>[];
+    final errors = <Object>[];
+    final sub = engine.events.listen(events.add, onError: errors.add);
+    addTearDown(() async {
+      await sub.cancel();
+      await engine.dispose();
+      await location.finish();
+    });
+    const route = RoutePlan(
+      geometry: [
+        GeoPoint(latitude: 45, longitude: 11),
+        GeoPoint(latitude: 45, longitude: 11.01),
+      ],
+      distanceMeters: 786,
+      ascentMeters: 0,
+      descentMeters: 0,
+      estimatedDuration: Duration(minutes: 10),
+      profile: RouteProfile.hiking,
+    );
+
+    await engine.start(route);
+    await engine.setBatteryMode(BatteryMode.saver);
+    expect(location.watchModes.last, BatteryMode.saver);
+    expect(errors, isEmpty);
+    await location.finish();
+    await Future<void>.delayed(Duration.zero);
+    expect(events.last.type, NavigationEventType.stopped);
+    expect(errors.single, isA<StateError>());
+  });
+
   test('navigation emits off-route and back-on-route transitions', () async {
     final location = _FakeLocationEngine();
     final engine = RouteNavigationEngine(
@@ -436,7 +513,15 @@ Future<void> _fix(
 }
 
 class _FakeLocationEngine implements LocationEngine {
-  final _controller = StreamController<PositionSample>.broadcast();
+  var _controller = StreamController<PositionSample>.broadcast();
+
+  Future<void> finish() async {
+    await _controller.close();
+  }
+
+  void replaceStream() {
+    _controller = StreamController<PositionSample>.broadcast();
+  }
 
   bool lastKeepAliveInBackground = false;
   int watchCalls = 0;

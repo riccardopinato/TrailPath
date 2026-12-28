@@ -129,7 +129,15 @@ class _NavigationScreenState extends ConsumerState<NavigationScreen> {
 
     final current = event?.currentPoint;
     final nearest = event?.nearestRoutePoint;
-    if (current != null) {
+    if (event?.type == NavigationEventType.stopped) {
+      // A completed GPS stream must not leave a live-looking position on
+      // the map. Only remove the circle owned by this navigation screen.
+      final marker = _currentCircle;
+      if (marker != null && controller.circles.contains(marker)) {
+        await controller.removeCircle(marker);
+      }
+      _currentCircle = null;
+    } else if (current != null) {
       final currentOptions = CircleOptions(
         geometry: LatLng(current.latitude, current.longitude),
         circleRadius: 8,
@@ -321,11 +329,13 @@ class _NavigationPanel extends StatelessWidget {
     final progress = event?.progressFraction ?? 0;
     final distanceToRoute = event?.distanceToRouteMeters ?? 0;
     final offRoute = event?.isOffRoute == true;
+    final stopped = event?.type == NavigationEventType.stopped;
 
     final statusText = switch (event?.type) {
       NavigationEventType.offRoute => strings.offRoute,
       NavigationEventType.backOnRoute => strings.backOnRoute,
       NavigationEventType.arrived => strings.arrived,
+      NavigationEventType.stopped => strings.locationUnavailable,
       _ => strings.navigationActive,
     };
 
@@ -348,10 +358,10 @@ class _NavigationPanel extends StatelessWidget {
           Row(
             children: [
               Icon(
-                offRoute
+                offRoute || stopped
                     ? Icons.warning_amber_rounded
                     : Icons.navigation_rounded,
-                color: offRoute ? scheme.error : scheme.primary,
+                color: offRoute || stopped ? scheme.error : scheme.primary,
               ),
               const SizedBox(width: 9),
               Expanded(
@@ -372,31 +382,33 @@ class _NavigationPanel extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 14),
-          LinearProgressIndicator(value: progress.clamp(0.0, 1.0)),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(
-                child: _NavMetric(
-                  label: strings.remainingDistance,
-                  value: _formatDistance(remaining),
+          if (!stopped) ...[
+            const SizedBox(height: 14),
+            LinearProgressIndicator(value: progress.clamp(0.0, 1.0)),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: _NavMetric(
+                    label: strings.remainingDistance,
+                    value: _formatDistance(remaining),
+                  ),
                 ),
-              ),
-              Expanded(
-                child: _NavMetric(
-                  label: strings.routeProgress,
-                  value: '${(progress * 100).round()}%',
+                Expanded(
+                  child: _NavMetric(
+                    label: strings.routeProgress,
+                    value: '${(progress * 100).round()}%',
+                  ),
                 ),
-              ),
-              Expanded(
-                child: _NavMetric(
-                  label: strings.distanceFromRoute,
-                  value: _formatDistance(distanceToRoute),
+                Expanded(
+                  child: _NavMetric(
+                    label: strings.distanceFromRoute,
+                    value: _formatDistance(distanceToRoute),
+                  ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
+          ],
           if (offRoute) ...[
             const SizedBox(height: 14),
             Container(
