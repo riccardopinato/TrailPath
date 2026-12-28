@@ -66,6 +66,387 @@ void main() {
     expect(completed.first.movingSeconds, 120);
   });
 
+  test('immediate resume persists active status without additional GPS fixes', () async {
+    final database = AppDatabase.memory();
+    final recorder = _FakeTrackRecorder();
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(database),
+        trackRecorderProvider.overrideWithValue(recorder),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await recorder.dispose();
+      await database.close();
+    });
+    final controller = container.read(recordingControllerProvider.notifier);
+    await controller.start();
+    final trace = _recordingTrace(3, 200);
+    final observed = _waitForRecordingState(
+      container,
+      (state) => state.snapshot.points.length == 3,
+    );
+    recorder.emit(trace);
+    final id = (await observed).activityId;
+    await controller.pause();
+    final paused = (await database.latestRecoverableActivity())!;
+    expect(paused.id, id);
+    expect(paused.isPaused, isTrue);
+    expect(database.decodeActivityPoints(paused), hasLength(3));
+
+    // The fake emits only the resume snapshot: no new points and no ticker
+    // can trigger the ordinary time/point-count autosave thresholds.
+    await controller.resume();
+    final rows = await database
+        .select(database.activities)
+        .watch()
+        .firstWhere((rows) => rows.any((row) => row.id == id && !row.isPaused))
+        .timeout(const Duration(seconds: 3));
+    final resumed = rows.singleWhere((row) => row.id == id);
+    expect(resumed.isPaused, isFalse);
+    expect(resumed.endedAt, isNull);
+    expect(database.decodeActivityPoints(resumed), hasLength(3));
+    expect(await controller.finish('Resumed trail'), isTrue);
+    final completed = (await database.watchCompletedActivities().first).single;
+    expect(completed.id, id);
+    expect(completed.isPaused, isFalse);
+    expect(completed.endedAt, isNotNull);
+  });
+
+  test('autosave failure stays visible across ticks until confirmed retry', () async {
+    final database = AppDatabase.memory();
+    final recorder = _FakeTrackRecorder();
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(database),
+        trackRecorderProvider.overrideWithValue(recorder),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await recorder.dispose();
+      await database.close();
+    });
+    final controller = container.read(recordingControllerProvider.notifier);
+    await controller.start();
+    final id = container.read(recordingControllerProvider).activityId;
+    await database.customStatement(
+      "CREATE TRIGGER fail_autosave BEFORE UPDATE ON activities WHEN NEW.distance_meters > 0 BEGIN SELECT RAISE(FAIL, 'fixture autosave failure'); END;",
+    );
+    const points = [
+      GeoPoint(latitude: 45, longitude: 11),
+      GeoPoint(latitude: 45.001, longitude: 11.001),
+      GeoPoint(latitude: 45.002, longitude: 11.002),
+    ];
+    final failed = _waitForRecordingState(
+      container,
+      (state) => state.error?.contains('fixture autosave failure') ?? false,
+    );
+    recorder.emit(
+      const TrackRecorderSnapshot(
+        status: TrackRecorderStatus.recording,
+        points: points,
+        distanceMeters: 200,
+        elapsed: Duration(seconds: 10),
+      ),
+    );
+    final failedState = await failed;
+    expect(failedState.activityId, id);
+    expect(failedState.snapshot.points, points);
+    expect((await database.latestRecoverableActivity())!.distanceMeters, 0);
+
+    // A ticker event is not a storage acknowledgement. It arrives before the
+    // normal retry cadence and must not hide the warning or remove the trace.
+    final updated = _waitForRecordingState(
+      container,
+      (state) => state.snapshot.elapsed == const Duration(seconds: 11),
+    );
+    recorder.emit(
+      const TrackRecorderSnapshot(
+        status: TrackRecorderStatus.recording,
+        points: points,
+        distanceMeters: 200,
+        elapsed: Duration(seconds: 11),
+      ),
+    );
+    final ticking = await updated;
+    expect(ticking.error, failedState.error);
+    expect(ticking.snapshot.points, points);
+
+    await database.customStatement('DROP TRIGGER fail_autosave');
+    const recovered = TrackRecorderSnapshot(
+      status: TrackRecorderStatus.recording,
+      points: [
+        ...points,
+        GeoPoint(latitude: 45.003, longitude: 11.003),
+        GeoPoint(latitude: 45.004, longitude: 11.004),
+        GeoPoint(latitude: 45.005, longitude: 11.005),
+      ],
+      distanceMeters: 500,
+      elapsed: Duration(seconds: 30),
+    );
+    final confirmed = _waitForRecordingState(
+      container,
+      (state) => state.snapshot.points.length == 6 && state.error == null,
+    );
+    recorder.emit(recovered);
+    final persisted = await confirmed;
+    expect(persisted.activityId, id);
+    expect(persisted.snapshot.points, recovered.points);
+    final draft = (await database.latestRecoverableActivity())!;
+    expect(draft.id, id);
+    expect(draft.distanceMeters, 500);
+    expect(database.decodeActivityPoints(draft), hasLength(6));
+  });
+
+  test('zero-row autosave cannot be reported as a durable draft', () async {
+    final database = AppDatabase.memory();
+    final recorder = _FakeTrackRecorder();
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(database),
+        trackRecorderProvider.overrideWithValue(recorder),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await recorder.dispose();
+      await database.close();
+    });
+    final controller = container.read(recordingControllerProvider.notifier);
+    await controller.start();
+    final id = container.read(recordingControllerProvider).activityId!;
+    await database.discardActivityDraft(id);
+    final failed = _waitForRecordingState(
+      container,
+      (state) => state.error?.contains('Activity draft no longer exists') ?? false,
+    );
+    const trace = TrackRecorderSnapshot(
+      status: TrackRecorderStatus.recording,
+      points: [
+        GeoPoint(latitude: 45, longitude: 11),
+        GeoPoint(latitude: 45.001, longitude: 11.001),
+        GeoPoint(latitude: 45.002, longitude: 11.002),
+      ],
+      distanceMeters: 200,
+      elapsed: Duration(seconds: 10),
+    );
+    recorder.emit(trace);
+    await failed;
+    final observed = _waitForRecordingState(
+      container,
+      (state) => state.snapshot.points.length == 3,
+    );
+    final state = await observed;
+    expect(state.error, contains('Activity draft no longer exists'));
+    expect(state.snapshot.points, trace.points);
+    expect(state.activityId, id);
+    expect(await database.latestRecoverableActivity(), isNull);
+  });
+
+  test('pause checkpoint waits for older autosave and uses freshest trace', () async {
+    final database = AppDatabase.memory();
+    final recorder = _FakeTrackRecorder();
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(database),
+        trackRecorderProvider.overrideWithValue(recorder),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await recorder.dispose();
+      await database.close();
+    });
+    final controller = container.read(recordingControllerProvider.notifier);
+    await controller.start();
+    await database.customStatement(
+      'CREATE TABLE draft_write_history (distance REAL, paused INTEGER)',
+    );
+    await database.customStatement(
+      'CREATE TRIGGER record_draft_write AFTER UPDATE ON activities '
+      'BEGIN INSERT INTO draft_write_history VALUES (NEW.distance_meters, NEW.is_paused); END;',
+    );
+
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    final blocked = database.transaction(() async {
+      // Hold the real Drift transaction open so an earlier queued autosave
+      // cannot complete until the explicit pause and a newer fix arrive.
+      entered.complete();
+      await release.future;
+    });
+    await entered.future;
+    Future<void>? pause;
+    try {
+      final old = _waitForRecordingState(
+        container,
+        (state) => state.snapshot.distanceMeters == 200,
+      );
+      recorder.emit(_recordingTrace(3, 200));
+      await old;
+      pause = controller.pause();
+      final newest = _waitForRecordingState(
+        container,
+        (state) => state.snapshot.distanceMeters == 500,
+      );
+      recorder.emit(_recordingTrace(6, 500));
+      await newest;
+      expect(container.read(recordingControllerProvider).isActive, isTrue);
+      expect(
+        container.read(recordingControllerProvider).snapshot.status,
+        TrackRecorderStatus.recording,
+      );
+    } finally {
+      release.complete();
+      await blocked;
+      if (pause != null) await pause;
+    }
+    final paused = container.read(recordingControllerProvider);
+    expect(paused.snapshot.status, TrackRecorderStatus.paused);
+    expect(paused.snapshot.distanceMeters, 500);
+    final writes = await database
+        .customSelect('SELECT distance, paused FROM draft_write_history ORDER BY rowid')
+        .get();
+    final pausedIndex = writes.indexWhere((row) => row.read<int>('paused') == 1);
+    expect(pausedIndex, greaterThanOrEqualTo(0));
+    expect(writes[pausedIndex].read<double>('distance'), 500);
+    expect(writes.skip(pausedIndex).map((row) => row.read<int>('paused')), everyElement(1));
+    expect((await database.latestRecoverableActivity())!.distanceMeters, 500);
+  });
+
+  test('failed pause checkpoint cannot expose pause and successful retry clears warning', () async {
+    final database = AppDatabase.memory();
+    final recorder = _FakeTrackRecorder();
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(database),
+        trackRecorderProvider.overrideWithValue(recorder),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await recorder.dispose();
+      await database.close();
+    });
+    final controller = container.read(recordingControllerProvider.notifier);
+    await controller.start();
+    await database.customStatement(
+      "CREATE TRIGGER fail_pause BEFORE UPDATE ON activities WHEN NEW.is_paused = 1 BEGIN SELECT RAISE(FAIL, 'fixture pause failure'); END;",
+    );
+    await controller.pause();
+    final failed = container.read(recordingControllerProvider);
+    expect(failed.snapshot.status, TrackRecorderStatus.recording);
+    expect(failed.error, contains('fixture pause failure'));
+    expect((await database.latestRecoverableActivity())!.isPaused, isFalse);
+    await database.customStatement('DROP TRIGGER fail_pause');
+    await controller.pause();
+    final saved = container.read(recordingControllerProvider);
+    expect(saved.snapshot.status, TrackRecorderStatus.paused);
+    expect(saved.error, isNull);
+    expect((await database.latestRecoverableActivity())!.isPaused, isTrue);
+  });
+
+  test('verified stopped draft clears autosave warning even when finalization fails', () async {
+    final database = AppDatabase.memory();
+    final recorder = _FakeTrackRecorder();
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(database),
+        trackRecorderProvider.overrideWithValue(recorder),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await recorder.dispose();
+      await database.close();
+    });
+    final controller = container.read(recordingControllerProvider.notifier);
+    await controller.start();
+    await database.customStatement(
+      "CREATE TRIGGER fail_autosave BEFORE UPDATE ON activities WHEN NEW.distance_meters > 0 BEGIN SELECT RAISE(FAIL, 'fixture autosave failure'); END;",
+    );
+    final failed = _waitForRecordingState(
+      container,
+      (state) => state.error?.contains('fixture autosave failure') ?? false,
+    );
+    final trace = _recordingTrace(3, 200);
+    recorder.emit(trace);
+    await failed;
+    await database.customStatement('DROP TRIGGER fail_autosave');
+    await database.customStatement(
+      "CREATE TRIGGER fail_final BEFORE UPDATE OF ended_at ON activities WHEN NEW.ended_at IS NOT NULL BEGIN SELECT RAISE(FAIL, 'fixture final failure'); END;",
+    );
+    expect(await controller.finish('Retained'), isFalse);
+    final stopped = container.read(recordingControllerProvider);
+    expect(stopped.hasPendingSave, isTrue);
+    expect(stopped.error, contains('fixture final failure'));
+    expect(stopped.error, isNot(contains('fixture autosave failure')));
+    expect(stopped.draftPersistenceError, isNull);
+    expect(stopped.snapshot.points, trace.points);
+    final saved = (await database.latestRecoverableActivity())!;
+    expect(saved.distanceMeters, 200);
+    expect(database.decodeActivityPoints(saved), hasLength(3));
+    await database.customStatement('DROP TRIGGER fail_final');
+    expect(await controller.finish('Retained'), isTrue);
+    expect(recorder.stopCalls, 1);
+  });
+
+  test('failed start abandons its write fault before a new draft', () async {
+    final database = AppDatabase.memory();
+    final recorder = _FakeTrackRecorder()
+      ..startEntered = Completer<void>()
+      ..startRelease = Completer<void>()
+      ..failStart = true;
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(database),
+        trackRecorderProvider.overrideWithValue(recorder),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await recorder.dispose();
+      await database.close();
+    });
+    await database.customStatement(
+      "CREATE TRIGGER fail_start_write BEFORE UPDATE ON activities BEGIN SELECT RAISE(FAIL, 'fixture startup autosave'); END;",
+    );
+    final controller = container.read(recordingControllerProvider.notifier);
+    final failed = _waitForRecordingState(
+      container,
+      (state) => state.error?.contains('fixture startup autosave') ?? false,
+    );
+    final starting = controller.start();
+    await recorder.startEntered!.future;
+    String? oldId;
+    try {
+      oldId = (await failed).activityId;
+    } finally {
+      recorder.startRelease!.complete();
+      await starting;
+    }
+    final abandoned = container.read(recordingControllerProvider);
+    expect(abandoned.activityId, isNull);
+    expect(abandoned.snapshot.status, TrackRecorderStatus.idle);
+    expect(abandoned.draftPersistenceError, isNull);
+    expect(abandoned.error, contains('fixture recorder start failure'));
+    expect(await database.latestRecoverableActivity(), isNull);
+
+    await database.customStatement('DROP TRIGGER fail_start_write');
+    recorder
+      ..startEntered = null
+      ..startRelease = null
+      ..failStart = false;
+    await controller.start();
+    final fresh = container.read(recordingControllerProvider);
+    expect(fresh.activityId, isNot(oldId));
+    expect(fresh.draftPersistenceError, isNull);
+    expect(fresh.error, isNull);
+    expect(await database.select(database.activities).get(), hasLength(1));
+  });
+
   test('failed final write keeps one stopped activity and exact trace for retry', () async {
     final database = AppDatabase.memory();
     final recorder = _FakeTrackRecorder();
@@ -453,6 +834,35 @@ void main() {
   });
 }
 
+TrackRecorderSnapshot _recordingTrace(int count, double distance) {
+  return TrackRecorderSnapshot(
+    status: TrackRecorderStatus.recording,
+    points: List.generate(
+      count,
+      (i) => GeoPoint(latitude: 45.0 + i * 0.001, longitude: 11.0 + i * 0.001),
+    ),
+    distanceMeters: distance,
+    elapsed: Duration(seconds: count * 10),
+  );
+}
+
+Future<RecordingState> _waitForRecordingState(
+  ProviderContainer container,
+  bool Function(RecordingState) predicate,
+) async {
+  final current = container.read(recordingControllerProvider);
+  if (predicate(current)) return current;
+  final result = Completer<RecordingState>();
+  final subscription = container.listen(recordingControllerProvider, (_, next) {
+    if (!result.isCompleted && predicate(next)) result.complete(next);
+  });
+  try {
+    return await result.future.timeout(const Duration(seconds: 3));
+  } finally {
+    subscription.close();
+  }
+}
+
 class _DeferredPermissions extends RuntimePermissionService {
   final entered = Completer<void>();
   final release = Completer<void>();
@@ -484,6 +894,9 @@ class _FakeTrackRecorder implements TrackRecorder {
 
   BatteryMode mode = BatteryMode.balanced;
   int stopCalls = 0;
+  Completer<void>? startEntered;
+  Completer<void>? startRelease;
+  bool failStart = false;
   Completer<void>? stopEntered;
   Completer<void>? stopRelease;
 
@@ -509,6 +922,9 @@ class _FakeTrackRecorder implements TrackRecorder {
         elapsed: Duration.zero,
       ),
     );
+    startEntered?.complete();
+    if (startRelease != null) await startRelease!.future;
+    if (failStart) throw StateError('fixture recorder start failure');
   }
 
   @override

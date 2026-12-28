@@ -292,11 +292,11 @@ class AppDatabase extends _$AppDatabase {
     return id;
   }
 
-  Future<void> updateActivityDraft({
+  Future<bool> updateActivityDraft({
     required String activityId,
     required TrackRecorderSnapshot snapshot,
   }) async {
-    await (update(
+    final affected = await (update(
       activities,
     )..where((row) => row.id.equals(activityId) & row.endedAt.isNull())).write(
       ActivitiesCompanion(
@@ -308,6 +308,7 @@ class AppDatabase extends _$AppDatabase {
         isPaused: Value(snapshot.status == TrackRecorderStatus.paused),
       ),
     );
+    return affected == 1;
   }
 
   Future<void> completeActivity({
