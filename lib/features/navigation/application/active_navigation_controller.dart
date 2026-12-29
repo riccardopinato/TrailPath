@@ -141,9 +141,9 @@ class ActiveNavigationController extends Notifier<ActiveNavigationState> {
             case NavigationEventType.offRoute:
               unawaited(
                 _queueFeedback(() async {
-                  if (!_isCurrent(request)) return;
+                  if (!_isCurrent(request) || !state.isActive) return;
                   await _safeAlert(feedback);
-                  if (_isCurrent(request)) {
+                  if (_isCurrent(request) && state.isActive) {
                     await _safeSpeak(feedback, voice.offRoute);
                   }
                 }),
@@ -151,7 +151,7 @@ class ActiveNavigationController extends Notifier<ActiveNavigationState> {
             case NavigationEventType.backOnRoute:
               unawaited(
                 _queueFeedback(() async {
-                  if (_isCurrent(request)) {
+                  if (_isCurrent(request) && state.isActive) {
                     await _safeSpeak(feedback, voice.backOnRoute);
                   }
                 }),
@@ -159,9 +159,9 @@ class ActiveNavigationController extends Notifier<ActiveNavigationState> {
             case NavigationEventType.arrived:
               unawaited(
                 _queueFeedback(() async {
-                  if (!_isCurrent(request)) return;
+                  if (!_isCurrent(request) || !state.isActive) return;
                   await _safeAlert(feedback);
-                  if (_isCurrent(request)) {
+                  if (_isCurrent(request) && state.isActive) {
                     await _safeSpeak(feedback, voice.arrived);
                   }
                 }),
@@ -188,7 +188,11 @@ class ActiveNavigationController extends Notifier<ActiveNavigationState> {
       if (!_isCurrent(request)) {
         return;
       }
-      state = state.copyWith(isActive: true, clearError: true);
+      // A stream can finish before start() returns. Do not overwrite its
+      // terminal stopped event (or an already delivered error).
+      if (state.event?.type != NavigationEventType.stopped) {
+        state = state.copyWith(isActive: true);
+      }
     } on Object catch (error) {
       if (_isCurrent(request)) {
         state = state.copyWith(isActive: false, error: error.toString());

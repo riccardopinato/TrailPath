@@ -112,6 +112,7 @@ class RouteNavigationEngine implements NavigationEngine {
               _controller.addError(error, stackTrace);
             }
           },
+          onDone: () => _locationStreamEnded(session),
         );
   }
 
@@ -166,7 +167,26 @@ class RouteNavigationEngine implements NavigationEngine {
               _controller.addError(error, stackTrace);
             }
           },
+          onDone: () => _locationStreamEnded(session),
         );
+  }
+
+  void _locationStreamEnded(int session) {
+    if (!_isCurrent(session) || _route == null || _controller.isClosed) {
+      return;
+    }
+    // A completed native stream no longer provides navigation. It needs no
+    // cancellation, but all pending work for its session is now stale.
+    _session++;
+    _subscription = null;
+    _route = null;
+    _routeProgress = null;
+    _isOffRoute = false;
+    _arrived = false;
+    _controller.add(const NavigationEvent(type: NavigationEventType.stopped));
+    _controller.addError(
+      StateError('Location updates stopped. Reopen navigation to continue.'),
+    );
   }
 
   void _onPosition(PositionSample sample) {
