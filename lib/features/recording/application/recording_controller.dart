@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:trail_path/core/database/app_database.dart';
 import 'package:trail_path/core/database/database_providers.dart';
+import 'package:trail_path/core/domain/battery_policy.dart';
 import 'package:trail_path/core/domain/models.dart';
 import 'package:trail_path/core/services/service_contracts.dart';
 import 'package:trail_path/core/services/service_providers.dart';
@@ -99,6 +100,12 @@ class RecordingController extends Notifier<RecordingState> {
   bool _recordingTransition = false;
   bool _suspendAutosave = false;
   String? _activeDraftId;
+  // A native resume can emit recording then roll back to paused before its
+  // Future fails. Its queued snapshots must not erase the failure or admit
+  // a recording UI until the user explicitly retries that same draft.
+  String? _failedResumeDraftId;
+  BatteryMode? _deferredBatteryMode;
+  int _batteryApplicationEpoch = 0;
   late TrackRecorder _recorder;
   late AppDatabase _database;
 
@@ -108,8 +115,12 @@ class RecordingController extends Notifier<RecordingState> {
     _database = ref.read(appDatabaseProvider);
     ref.listen(batteryModeProvider, (previous, next) {
       next.whenData((mode) {
-        if (state.isActive) {
-          unawaited(_recorder.setBatteryMode(mode));
+        if (_starting || _recordingTransition || state.isFinishing) {
+          // Native rebind increments the recorder session. Do not let a
+          // battery preference supersede a start/resume/stop in flight.
+          _deferredBatteryMode = mode;
+        } else if (state.isActive) {
+          unawaited(_applyBatteryMode(mode));
         }
       });
     });
@@ -117,6 +128,33 @@ class RecordingController extends Notifier<RecordingState> {
       _subscription?.cancel();
     });
     return const RecordingState();
+  }
+
+  Future<void> _applyBatteryMode(BatteryMode mode) async {
+    if (!ref.mounted) return;
+    final epoch = ++_batteryApplicationEpoch;
+    final activityId = state.activityId;
+    try {
+      await _recorder.setBatteryMode(mode);
+    } on Object catch (error) {
+      if (ref.mounted &&
+          epoch == _batteryApplicationEpoch &&
+          state.activityId == activityId &&
+          state.isActive &&
+          _failedResumeDraftId != state.activityId) {
+        state = state.copyWith(error: error.toString());
+      }
+    }
+  }
+
+  // Consume the latest preference after releasing the native transition.
+  // A stalled rebind must never hold pause, finish or discard hostage.
+  void _launchDeferredBatteryMode() {
+    final mode = _deferredBatteryMode;
+    _deferredBatteryMode = null;
+    if (mode != null && ref.mounted && state.isActive && !state.isFinishing) {
+      unawaited(_applyBatteryMode(mode));
+    }
   }
 
   Future<void> checkRecovery() async {
@@ -225,6 +263,7 @@ class RecordingController extends Notifier<RecordingState> {
     // The recorder is still idle while permissions, battery settings and the
     // draft are prepared. Claim this transition before the first async gap.
     _starting = true;
+    ++_batteryApplicationEpoch;
     String? activityId;
 
     try {
@@ -285,6 +324,7 @@ class RecordingController extends Notifier<RecordingState> {
       _resetPersistenceState(markRecoveryChecked: false);
     } finally {
       _starting = false;
+      _launchDeferredBatteryMode();
     }
   }
 
@@ -296,6 +336,7 @@ class RecordingController extends Notifier<RecordingState> {
       return;
     }
     _recordingTransition = true;
+    ++_batteryApplicationEpoch;
     _suspendAutosave = true;
     try {
       final activityId = state.activityId;
@@ -326,6 +367,7 @@ class RecordingController extends Notifier<RecordingState> {
     } finally {
       _suspendAutosave = false;
       _recordingTransition = false;
+      _launchDeferredBatteryMode();
     }
   }
 
@@ -349,6 +391,9 @@ class RecordingController extends Notifier<RecordingState> {
       return;
     }
     _recordingTransition = true;
+    ++_batteryApplicationEpoch;
+    final activityId = state.activityId;
+    _failedResumeDraftId = null; // Only an explicit retry retires the failure.
     try {
       final permissions = ref.read(runtimePermissionProvider);
       final batteryModeFuture = ref.read(batteryModeProvider.future);
@@ -375,11 +420,18 @@ class RecordingController extends Notifier<RecordingState> {
         }
       } on Object catch (error) {
         if (ref.mounted) {
-          state = state.copyWith(error: error.toString());
+          // Native resume rolls back to paused on failure; delivery of its
+          // final paused snapshot can lag completion of the Future.
+          _failedResumeDraftId = activityId;
+          state = state.copyWith(
+            snapshot: _asPaused(state.snapshot),
+            error: error.toString(),
+          );
         }
       }
     } finally {
       _recordingTransition = false;
+      _launchDeferredBatteryMode();
     }
   }
 
@@ -393,6 +445,7 @@ class RecordingController extends Notifier<RecordingState> {
       return false;
     }
 
+    ++_batteryApplicationEpoch;
     final profile = state.profile;
     final safeName = name.trim().isEmpty ? 'TrailPath activity' : name.trim();
     state = state.copyWith(
@@ -449,6 +502,7 @@ class RecordingController extends Notifier<RecordingState> {
       if (ref.mounted && state.isFinishing) {
         state = state.copyWith(isFinishing: false);
       }
+      _launchDeferredBatteryMode();
     }
   }
 
@@ -462,6 +516,7 @@ class RecordingController extends Notifier<RecordingState> {
       return;
     }
     _recordingTransition = true;
+    ++_batteryApplicationEpoch;
     _suspendAutosave = true;
     final activityId = state.activityId;
     final profile = state.profile;
@@ -488,6 +543,7 @@ class RecordingController extends Notifier<RecordingState> {
     } finally {
       _suspendAutosave = false;
       _recordingTransition = false;
+      _launchDeferredBatteryMode();
     }
   }
 
@@ -505,7 +561,11 @@ class RecordingController extends Notifier<RecordingState> {
             state.hasPendingSave) {
           return;
         }
-        state = state.copyWith(snapshot: snapshot, clearError: true);
+        final failedResume = _failedResumeDraftId == activityId;
+        if (failedResume && snapshot.status == TrackRecorderStatus.recording) {
+          return; // Queued optimistic snapshot from the failed native resume.
+        }
+        state = state.copyWith(snapshot: snapshot, clearError: !failedResume);
         _scheduleAutosave(snapshot);
       },
       onError: (Object error, StackTrace stackTrace) {
