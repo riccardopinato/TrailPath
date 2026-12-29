@@ -626,6 +626,12 @@ class RoutePlannerController extends Notifier<RoutePlannerState> {
   }) async {
     final generation = ++_routingGeneration;
     final profile = state.profile;
+    final baselineDuration = state.estimatedDuration;
+    final baselineGeometryDistance = _cachedLegDistance(previousLegs);
+    final retainedDistance = _cachedLegDistance([
+      ...previousLegs.take(oldLegStart),
+      ...previousLegs.skip(oldLegStart + oldLegRemoveCount),
+    ]);
     final spanPoints = List<GeoPoint>.unmodifiable(
       nextPoints.sublist(startWaypoint, endWaypoint + 1),
     );
@@ -694,11 +700,41 @@ class RoutePlannerController extends Notifier<RoutePlannerState> {
 
       final geometry = _mergeLegs(_legGeometries);
       final distance = calculateRouteDistanceMeters(geometry);
+      // The provider exposes a total, not per-leg durations. Retain the old
+      // total proportionally to cached geometry and use the fresh span ETA.
+      final retainedDuration = _retainedDuration(
+        baselineDuration,
+        baselineGeometryDistance,
+        retainedDistance,
+        profile,
+      );
+      final replacementDistance = _cachedLegDistance(replacementLegs);
+      final spanDuration = !replacementDistance.isFinite ||
+              replacementDistance < 0
+          ? null
+          : plan.estimatedDuration > Duration.zero
+          ? (_isBoundedDuration(plan.estimatedDuration)
+                ? plan.estimatedDuration
+                : null)
+          : _boundedLocalDuration(replacementDistance, profile);
+      final duration = _checkedDurationSum(retainedDuration, spanDuration);
+      if (!distance.isFinite || duration == null) {
+        // A partial edit must not exceed the provider's exact time range.
+        // Ask for a full route instead of publishing a silently clamped ETA.
+        _legGeometries = const [];
+        state = state.copyWith(
+          points: List<GeoPoint>.unmodifiable(nextPoints),
+          isRouting: true,
+          editHandles: const [],
+        );
+        await _refreshRoute();
+        return;
+      }
       state = state.copyWith(
         points: List<GeoPoint>.unmodifiable(snappedPoints),
         geometry: geometry,
         distanceMeters: distance,
-        estimatedDuration: _estimateDuration(distance, profile),
+        estimatedDuration: duration,
         isRouting: false,
         isSnapped: true,
         routingSource: plan.routingSource,
@@ -733,15 +769,27 @@ class RoutePlannerController extends Notifier<RoutePlannerState> {
   void _applyCachedRoute(List<GeoPoint> points, List<List<GeoPoint>> legs) {
     final generation = ++_routingGeneration;
     _elevationGeneration++;
-    _legGeometries = [for (final leg in legs) List<GeoPoint>.unmodifiable(leg)];
-    final geometry = _mergeLegs(_legGeometries);
+    final duration = _retainedDuration(
+      state.estimatedDuration,
+      _cachedLegDistance(_legGeometries),
+      _cachedLegDistance(legs),
+      state.profile,
+    );
+    final geometry = _mergeLegs(legs);
     final distance = calculateRouteDistanceMeters(geometry);
+    if (!distance.isFinite || duration == null) {
+      _legGeometries = const [];
+      _startRouteEdit(points);
+      unawaited(_refreshRoute());
+      return;
+    }
+    _legGeometries = [for (final leg in legs) List<GeoPoint>.unmodifiable(leg)];
 
     state = state.copyWith(
       points: List<GeoPoint>.unmodifiable(points),
       geometry: geometry,
       distanceMeters: distance,
-      estimatedDuration: _estimateDuration(distance, state.profile),
+      estimatedDuration: duration,
       canUndo: _undoStack.isNotEmpty,
       canRedo: _redoStack.isNotEmpty,
       isRouting: false,
@@ -931,20 +979,81 @@ class RoutePlannerController extends Notifier<RoutePlannerState> {
 double calculateDistanceMeters(List<GeoPoint> points) =>
     calculateRouteDistanceMeters(points);
 
+double _cachedLegDistance(List<List<GeoPoint>> legs) =>
+    legs.fold<double>(
+      0,
+      (sum, leg) => sum + calculateRouteDistanceMeters(leg),
+    );
+
+// Same exact integer range used by the OSM provider: Duration stores
+// microseconds, including on Dart Web.
+const _maxExactDurationSeconds = 9007199254;
+const _maxExactDurationMicroseconds = _maxExactDurationSeconds * 1000000;
+
+bool _isBoundedDuration(Duration value) =>
+    value.inMicroseconds >= 0 &&
+    value.inMicroseconds <= _maxExactDurationMicroseconds;
+
+Duration? _checkedDurationSum(Duration? retained, Duration? replacement) {
+  if (retained == null ||
+      replacement == null ||
+      !_isBoundedDuration(retained) ||
+      !_isBoundedDuration(replacement)) {
+    return null;
+  }
+  final a = retained.inMicroseconds;
+  final b = replacement.inMicroseconds;
+  if (b > _maxExactDurationMicroseconds - a) return null;
+  return Duration(microseconds: a + b);
+}
+
+Duration? _boundedLocalDuration(double distanceMeters, RouteProfile profile) {
+  if (!distanceMeters.isFinite || distanceMeters < 0) return null;
+  final seconds = distanceMeters / 1000 / _profileSpeedKmh(profile) * 3600;
+  if (!seconds.isFinite || seconds > _maxExactDurationSeconds) return null;
+  return Duration(seconds: seconds.round());
+}
+
+Duration? _retainedDuration(
+  Duration previousDuration,
+  double previousGeometryDistance,
+  double retainedDistance,
+  RouteProfile profile,
+) {
+  if (!retainedDistance.isFinite || retainedDistance < 0) return null;
+  if (retainedDistance == 0) return Duration.zero;
+  if (!previousGeometryDistance.isFinite ||
+      previousGeometryDistance <= 0 ||
+      previousDuration <= Duration.zero ||
+      !_isBoundedDuration(previousDuration)) {
+    return _boundedLocalDuration(retainedDistance, profile);
+  }
+  // Use the same geometry lengths in both terms: the provider's reported
+  // distance may differ from its polyline. This is an ETA approximation.
+  final fraction = (retainedDistance / previousGeometryDistance).clamp(
+    0.0,
+    1.0,
+  );
+  return Duration(
+    microseconds: (previousDuration.inMicroseconds * fraction).round(),
+  );
+}
+
+double _profileSpeedKmh(RouteProfile profile) => switch (profile) {
+  RouteProfile.hiking => 4.5,
+  RouteProfile.trailRunning => 9.0,
+  RouteProfile.walking => 4.8,
+  RouteProfile.mountainBike => 15.0,
+  RouteProfile.cycling => 18.0,
+  RouteProfile.dogWalk => 4.0,
+};
+
 Duration _estimateDuration(double distanceMeters, RouteProfile profile) {
   if (distanceMeters <= 0) {
     return Duration.zero;
   }
 
-  final speedKmh = switch (profile) {
-    RouteProfile.hiking => 4.5,
-    RouteProfile.trailRunning => 9.0,
-    RouteProfile.walking => 4.8,
-    RouteProfile.mountainBike => 15.0,
-    RouteProfile.cycling => 18.0,
-    RouteProfile.dogWalk => 4.0,
-  };
-
+  final speedKmh = _profileSpeedKmh(profile);
   final seconds = (distanceMeters / 1000 / speedKmh * 3600).round();
   return Duration(seconds: seconds);
 }
