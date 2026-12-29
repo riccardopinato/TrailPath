@@ -776,8 +776,7 @@ void main() {
     expect(await database.latestRecoverableActivity(), isNotNull);
   });
 
-  test('failed recovery cannot hide original draft behind a new activity',
-      () async {
+  test('failed recovery cannot hide original draft behind a new activity', () async {
     final database = AppDatabase.memory();
     final id = await database.createActivityDraft(profile: RouteProfile.hiking);
     final trace = _recordingTrace(3, 200);
@@ -796,17 +795,23 @@ void main() {
     });
     final controller = container.read(recordingControllerProvider.notifier);
     await controller.checkRecovery();
-    expect(container.read(recordingControllerProvider).error,
-        contains('fixture recovery failure'));
+    expect(
+      container.read(recordingControllerProvider).error,
+      contains('fixture recovery failure'),
+    );
     // A direct discard without a loaded draft must not clear recovery failure.
     await controller.discard();
-    expect(container.read(recordingControllerProvider).error,
-        contains('fixture recovery failure'));
+    expect(
+      container.read(recordingControllerProvider).error,
+      contains('fixture recovery failure'),
+    );
     expect((await database.select(database.activities).get()).single.id, id);
     expect(recorder.stopCalls, 0);
     await controller.start();
-    expect(container.read(recordingControllerProvider).error,
-        contains('fixture recovery failure'));
+    expect(
+      container.read(recordingControllerProvider).error,
+      contains('fixture recovery failure'),
+    );
     expect((await database.select(database.activities).get()).single.id, id);
     expect(recorder.startCalls, 0);
 
@@ -872,54 +877,65 @@ void main() {
   });
 
   for (final discard in [false, true]) {
-    test('terminal ${discard ? 'discard' : 'finish'} rechecks remaining draft',
-        () async {
-      final database = AppDatabase.memory();
-      final firstId =
-          await database.createActivityDraft(profile: RouteProfile.hiking);
-      final secondId =
-          await database.createActivityDraft(profile: RouteProfile.hiking);
-      final traces = {
-        firstId: _recordingTrace(2, 140),
-        secondId: _recordingTrace(3, 200),
-      };
-      for (final entry in traces.entries) {
-        await database.updateActivityDraft(
-          activityId: entry.key,
-          snapshot: entry.value,
+    test(
+      'terminal ${discard ? 'discard' : 'finish'} rechecks remaining draft',
+      () async {
+        final database = AppDatabase.memory();
+        final firstId = await database.createActivityDraft(
+          profile: RouteProfile.hiking,
         );
-      }
-      final recorder = _FakeTrackRecorder();
-      final container = ProviderContainer(
-        overrides: [
-          appDatabaseProvider.overrideWithValue(database),
-          trackRecorderProvider.overrideWithValue(recorder),
-        ],
-      );
-      addTearDown(() async {
-        container.dispose();
-        await recorder.dispose();
-        await database.close();
-      });
-      final controller = container.read(recordingControllerProvider.notifier);
-      await controller.checkRecovery();
-      final recoveredId = container.read(recordingControllerProvider).activityId;
-      expect(traces.keys, contains(recoveredId));
-      final remainingId = traces.keys.singleWhere((id) => id != recoveredId);
-      if (discard) {
-        await controller.discard();
-      } else {
-        expect(await controller.finish('Recovered activity'), isTrue);
-      }
-      await controller.start();
-      final recovered = container.read(recordingControllerProvider);
-      expect(recovered.activityId, remainingId);
-      expect(recovered.hasRecoveredDraft, isTrue);
-      expect(recovered.snapshot.distanceMeters, traces[remainingId]!.distanceMeters);
-      expect(recorder.startCalls, 0);
-      expect((await database.select(database.activities).get()).length,
-          discard ? 1 : 2);
-    });
+        final secondId = await database.createActivityDraft(
+          profile: RouteProfile.hiking,
+        );
+        final traces = {
+          firstId: _recordingTrace(2, 140),
+          secondId: _recordingTrace(3, 200),
+        };
+        for (final entry in traces.entries) {
+          await database.updateActivityDraft(
+            activityId: entry.key,
+            snapshot: entry.value,
+          );
+        }
+        final recorder = _FakeTrackRecorder();
+        final container = ProviderContainer(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(database),
+            trackRecorderProvider.overrideWithValue(recorder),
+          ],
+        );
+        addTearDown(() async {
+          container.dispose();
+          await recorder.dispose();
+          await database.close();
+        });
+        final controller = container.read(recordingControllerProvider.notifier);
+        await controller.checkRecovery();
+        final recoveredId = container
+            .read(recordingControllerProvider)
+            .activityId;
+        expect(traces.keys, contains(recoveredId));
+        final remainingId = traces.keys.singleWhere((id) => id != recoveredId);
+        if (discard) {
+          await controller.discard();
+        } else {
+          expect(await controller.finish('Recovered activity'), isTrue);
+        }
+        await controller.start();
+        final recovered = container.read(recordingControllerProvider);
+        expect(recovered.activityId, remainingId);
+        expect(recovered.hasRecoveredDraft, isTrue);
+        expect(
+          recovered.snapshot.distanceMeters,
+          traces[remainingId]!.distanceMeters,
+        );
+        expect(recorder.startCalls, 0);
+        expect(
+          (await database.select(database.activities).get()).length,
+          discard ? 1 : 2,
+        );
+      },
+    );
   }
 
   test('recording draft is restored paused after restart', () async {
