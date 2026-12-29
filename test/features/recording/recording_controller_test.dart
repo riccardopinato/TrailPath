@@ -982,11 +982,96 @@ void main() {
     expect(state.snapshot.distanceMeters, 280);
 
     await controller.resume();
-    expect(
-      container.read(recordingControllerProvider).snapshot.status,
-      TrackRecorderStatus.recording,
-    );
+    final resumed = container.read(recordingControllerProvider);
+    expect(resumed.snapshot.status, TrackRecorderStatus.recording);
+    expect(resumed.hasRecoveredDraft, isFalse);
   });
+
+  test('denied resume preserves the recovered draft and discard', () async {
+    final database = AppDatabase.memory();
+    final id = await database.createActivityDraft(profile: RouteProfile.hiking);
+    final trace = _recordingTrace(3, 250);
+    await database.updateActivityDraft(activityId: id, snapshot: trace);
+    final recorder = _FakeTrackRecorder();
+    final permissions = _DeferredPermissions();
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(database),
+        trackRecorderProvider.overrideWithValue(recorder),
+        runtimePermissionProvider.overrideWithValue(permissions),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await recorder.dispose();
+      await database.close();
+    });
+
+    final controller = container.read(recordingControllerProvider.notifier);
+    await controller.checkRecovery();
+    final resume = controller.resume();
+    await permissions.entered.future;
+    expect(
+      container.read(recordingControllerProvider).hasRecoveredDraft,
+      isTrue,
+    );
+    permissions.release.completeError(StateError('permission failure'));
+    await resume;
+
+    final recovered = container.read(recordingControllerProvider);
+    expect(recovered.hasRecoveredDraft, isTrue);
+    expect(recovered.activityId, id);
+    expect(recovered.snapshot.status, TrackRecorderStatus.paused);
+    expect(recovered.error, contains('permission failure'));
+    expect((await database.latestRecoverableActivity())!.id, id);
+
+    await controller.discard();
+    expect(await database.latestRecoverableActivity(), isNull);
+  });
+
+  test(
+    'failed native resume keeps recovery visible until retry succeeds',
+    () async {
+      final database = AppDatabase.memory();
+      final id = await database.createActivityDraft(
+        profile: RouteProfile.hiking,
+      );
+      await database.updateActivityDraft(
+        activityId: id,
+        snapshot: _recordingTrace(3, 250),
+      );
+      final recorder = _FakeTrackRecorder()..failResume = true;
+      final permissions = _DeferredPermissions()..release.complete();
+      final container = ProviderContainer(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(database),
+          trackRecorderProvider.overrideWithValue(recorder),
+          runtimePermissionProvider.overrideWithValue(permissions),
+        ],
+      );
+      addTearDown(() async {
+        container.dispose();
+        await recorder.dispose();
+        await database.close();
+      });
+
+      final controller = container.read(recordingControllerProvider.notifier);
+      await controller.checkRecovery();
+      await controller.resume();
+      final recovered = container.read(recordingControllerProvider);
+      expect(recovered.hasRecoveredDraft, isTrue);
+      expect(recovered.activityId, id);
+      expect(recovered.snapshot.status, TrackRecorderStatus.paused);
+      expect(recovered.error, contains('fixture resume failure'));
+
+      recorder.failResume = false;
+      await controller.resume();
+      final resumed = container.read(recordingControllerProvider);
+      expect(resumed.hasRecoveredDraft, isFalse);
+      expect(resumed.snapshot.status, TrackRecorderStatus.recording);
+      expect(resumed.activityId, id);
+    },
+  );
 
   test('discard removes recoverable draft', () async {
     final database = AppDatabase.memory();
@@ -1080,6 +1165,7 @@ class _FakeTrackRecorder implements TrackRecorder {
   Completer<void>? startRelease;
   bool failStart = false;
   bool failRestore = false;
+  bool failResume = false;
   int startCalls = 0;
   Completer<void>? stopEntered;
   Completer<void>? stopRelease;
@@ -1150,6 +1236,10 @@ class _FakeTrackRecorder implements TrackRecorder {
         elapsed: _snapshot.elapsed,
       ),
     );
+    if (failResume) {
+      await pause();
+      throw StateError('fixture resume failure');
+    }
   }
 
   @override

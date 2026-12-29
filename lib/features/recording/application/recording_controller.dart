@@ -352,7 +352,9 @@ class RecordingController extends Notifier<RecordingState> {
     try {
       final permissions = ref.read(runtimePermissionProvider);
       final batteryModeFuture = ref.read(batteryModeProvider.future);
-      state = state.copyWith(hasRecoveredDraft: false, clearError: true);
+      // A recovered draft must remain explicitly discardable if access or
+      // native restart fails. Only a successful resume consumes that state.
+      state = state.copyWith(clearError: true);
 
       try {
         await permissions.prepareRecording();
@@ -368,6 +370,9 @@ class RecordingController extends Notifier<RecordingState> {
           return;
         }
         await _recorder.resume();
+        if (ref.mounted) {
+          state = state.copyWith(hasRecoveredDraft: false);
+        }
       } on Object catch (error) {
         if (ref.mounted) {
           state = state.copyWith(error: error.toString());
