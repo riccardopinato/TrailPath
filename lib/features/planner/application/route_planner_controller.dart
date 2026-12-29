@@ -709,8 +709,8 @@ class RoutePlannerController extends Notifier<RoutePlannerState> {
         profile,
       );
       final replacementDistance = _cachedLegDistance(replacementLegs);
-      final spanDuration = !replacementDistance.isFinite ||
-              replacementDistance < 0
+      final spanDuration =
+          !replacementDistance.isFinite || replacementDistance < 0
           ? null
           : plan.estimatedDuration > Duration.zero
           ? (_isBoundedDuration(plan.estimatedDuration)
@@ -980,10 +980,7 @@ double calculateDistanceMeters(List<GeoPoint> points) =>
     calculateRouteDistanceMeters(points);
 
 double _cachedLegDistance(List<List<GeoPoint>> legs) =>
-    legs.fold<double>(
-      0,
-      (sum, leg) => sum + calculateRouteDistanceMeters(leg),
-    );
+    legs.fold<double>(0, (sum, leg) => sum + calculateRouteDistanceMeters(leg));
 
 // Same exact integer range used by the OSM provider: Duration stores
 // microseconds, including on Dart Web.

@@ -318,14 +318,15 @@ void main() {
       );
       final addedDistance = extended.distanceMeters - oldGeometryDistance;
       // Default hiking fallback is 4.5 km/h, i.e. 0.8 seconds per metre.
-      final expected = baseline.estimatedDuration.inSeconds +
-          (addedDistance * 0.8).round();
+      final expected =
+          baseline.estimatedDuration.inSeconds + (addedDistance * 0.8).round();
       expect(extended.estimatedDuration.inSeconds, closeTo(expected, 2));
     });
   }
 
   test('partial reroute falls back for missing baseline ETA', () async {
-    final engine = _RecordingSnappedRoutingEngine()..nextDuration = Duration.zero;
+    final engine = _RecordingSnappedRoutingEngine()
+      ..nextDuration = Duration.zero;
     final container = containerWith(engine);
     addTearDown(container.dispose);
     final controller = container.read(routePlannerProvider.notifier);
@@ -369,13 +370,14 @@ void main() {
     expect(engine.requests.map((request) => request.points.length), [2, 3]);
     final extended = container.read(routePlannerProvider);
     expect(extended.canSave, isTrue);
-    expect(extended.estimatedDuration.inSeconds,
-        closeTo(extended.distanceMeters, 2));
+    expect(
+      extended.estimatedDuration.inSeconds,
+      closeTo(extended.distanceMeters, 2),
+    );
     expect(extended.estimatedDuration, lessThan(limit));
   });
 
-  test('coincident partial route preserves zero ETA without extra routing',
-      () async {
+  test('coincident partial route preserves zero ETA without extra routing', () async {
     final engine = _RecordingSnappedRoutingEngine();
     final container = containerWith(engine);
     addTearDown(container.dispose);
@@ -385,7 +387,10 @@ void main() {
       ..addPoint(point)
       ..addPoint(point);
     await _flushAsync();
-    expect(container.read(routePlannerProvider).estimatedDuration, Duration.zero);
+    expect(
+      container.read(routePlannerProvider).estimatedDuration,
+      Duration.zero,
+    );
     engine.requests.clear();
 
     controller.addPoint(point);
