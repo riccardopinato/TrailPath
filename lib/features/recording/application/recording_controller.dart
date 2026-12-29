@@ -121,13 +121,14 @@ class RecordingController extends Notifier<RecordingState> {
 
   Future<void> checkRecovery() async {
     if (_recoveryChecked ||
+        state.isCheckingRecovery ||
+        _recordingTransition ||
         state.isActive ||
         state.hasPendingSave ||
         state.isFinishing ||
         _starting) {
       return;
     }
-    _recoveryChecked = true;
     state = state.copyWith(isCheckingRecovery: true, clearError: true);
 
     try {
@@ -136,6 +137,7 @@ class RecordingController extends Notifier<RecordingState> {
         return;
       }
       if (activity == null) {
+        _recoveryChecked = true;
         state = state.copyWith(isCheckingRecovery: false);
         return;
       }
@@ -161,6 +163,7 @@ class RecordingController extends Notifier<RecordingState> {
       _lastPersistedAt = activity.updatedAt ?? activity.startedAt;
       _lastPersistedPointCount = points.length;
       _lastPersistedStatus = TrackRecorderStatus.paused;
+      _recoveryChecked = true;
 
       state = state.copyWith(
         snapshot: snapshot,
@@ -200,6 +203,23 @@ class RecordingController extends Notifier<RecordingState> {
         _starting ||
         _recordingTransition) {
       return;
+    }
+
+    // Never create a newer draft until recovery has been checked successfully.
+    // A transient read/restore failure must remain retryable and cannot hide
+    // an older unfinished activity behind a newly created draft.
+    if (!_recoveryChecked) {
+      await checkRecovery();
+      if (!ref.mounted ||
+          !_recoveryChecked ||
+          state.isActive ||
+          state.hasPendingSave ||
+          state.isFinishing ||
+          state.isCheckingRecovery ||
+          _starting ||
+          _recordingTransition) {
+        return;
+      }
     }
 
     // The recorder is still idle while permissions, battery settings and the
@@ -428,7 +448,9 @@ class RecordingController extends Notifier<RecordingState> {
   }
 
   Future<void> discard() async {
-    if (state.isFinishing ||
+    if (state.activityId == null ||
+        state.isCheckingRecovery ||
+        state.isFinishing ||
         state.hasPendingSave ||
         _starting ||
         _recordingTransition) {
@@ -577,13 +599,13 @@ class RecordingController extends Notifier<RecordingState> {
     }
   }
 
-  void _resetPersistenceState({bool markRecoveryChecked = true}) {
+  void _resetPersistenceState({bool markRecoveryChecked = false}) {
     _activeDraftId = null;
     _lastPersistedAt = null;
     _lastPersistedPointCount = 0;
     _lastPersistedStatus = null;
     _persistChain = Future<void>.value();
-    if (markRecoveryChecked) _recoveryChecked = true;
+    _recoveryChecked = markRecoveryChecked;
   }
 }
 

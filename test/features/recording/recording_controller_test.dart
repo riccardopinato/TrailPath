@@ -776,6 +776,152 @@ void main() {
     expect(await database.latestRecoverableActivity(), isNotNull);
   });
 
+  test('failed recovery cannot hide original draft behind a new activity',
+      () async {
+    final database = AppDatabase.memory();
+    final id = await database.createActivityDraft(profile: RouteProfile.hiking);
+    final trace = _recordingTrace(3, 200);
+    await database.updateActivityDraft(activityId: id, snapshot: trace);
+    final recorder = _FakeTrackRecorder()..failRestore = true;
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(database),
+        trackRecorderProvider.overrideWithValue(recorder),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await recorder.dispose();
+      await database.close();
+    });
+    final controller = container.read(recordingControllerProvider.notifier);
+    await controller.checkRecovery();
+    expect(container.read(recordingControllerProvider).error,
+        contains('fixture recovery failure'));
+    // A direct discard without a loaded draft must not clear recovery failure.
+    await controller.discard();
+    expect(container.read(recordingControllerProvider).error,
+        contains('fixture recovery failure'));
+    expect((await database.select(database.activities).get()).single.id, id);
+    expect(recorder.stopCalls, 0);
+    await controller.start();
+    expect(container.read(recordingControllerProvider).error,
+        contains('fixture recovery failure'));
+    expect((await database.select(database.activities).get()).single.id, id);
+    expect(recorder.startCalls, 0);
+
+    recorder.failRestore = false;
+    await controller.start();
+    final recovered = container.read(recordingControllerProvider);
+    expect(recovered.activityId, id);
+    expect(recovered.hasRecoveredDraft, isTrue);
+    expect(recovered.snapshot.status, TrackRecorderStatus.paused);
+    expect(
+      recovered.snapshot.points.map((p) => [p.latitude, p.longitude]).toList(),
+      trace.points.map((p) => [p.latitude, p.longitude]).toList(),
+    );
+    expect(recovered.snapshot.distanceMeters, trace.distanceMeters);
+    expect(recovered.error, isNull);
+    expect((await database.select(database.activities).get()).single.id, id);
+    expect(recorder.startCalls, 0);
+  });
+
+  test('failed recovery read is retried before creating a draft', () async {
+    final database = AppDatabase.memory();
+    final id = await database.createActivityDraft(profile: RouteProfile.hiking);
+    final trace = _recordingTrace(3, 200);
+    await database.updateActivityDraft(activityId: id, snapshot: trace);
+    final recorder = _FakeTrackRecorder();
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(database),
+        trackRecorderProvider.overrideWithValue(recorder),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await recorder.dispose();
+      await database.close();
+    });
+    final controller = container.read(recordingControllerProvider.notifier);
+    await database.customStatement(
+      'ALTER TABLE activities RENAME TO recovery_fixture_activities',
+    );
+    try {
+      await controller.checkRecovery();
+      expect(container.read(recordingControllerProvider).error, isNotNull);
+      await controller.start();
+      expect(container.read(recordingControllerProvider).error, isNotNull);
+      expect(recorder.startCalls, 0);
+    } finally {
+      await database.customStatement(
+        'ALTER TABLE recovery_fixture_activities RENAME TO activities',
+      );
+    }
+    await controller.start();
+    final recovered = container.read(recordingControllerProvider);
+    expect(recovered.activityId, id);
+    expect(recovered.hasRecoveredDraft, isTrue);
+    expect(
+      recovered.snapshot.points.map((p) => [p.latitude, p.longitude]).toList(),
+      trace.points.map((p) => [p.latitude, p.longitude]).toList(),
+    );
+    expect(recovered.error, isNull);
+    expect((await database.select(database.activities).get()).single.id, id);
+    expect(recorder.startCalls, 0);
+  });
+
+  for (final discard in [false, true]) {
+    test('terminal ${discard ? 'discard' : 'finish'} rechecks remaining draft',
+        () async {
+      final database = AppDatabase.memory();
+      final firstId =
+          await database.createActivityDraft(profile: RouteProfile.hiking);
+      final secondId =
+          await database.createActivityDraft(profile: RouteProfile.hiking);
+      final traces = {
+        firstId: _recordingTrace(2, 140),
+        secondId: _recordingTrace(3, 200),
+      };
+      for (final entry in traces.entries) {
+        await database.updateActivityDraft(
+          activityId: entry.key,
+          snapshot: entry.value,
+        );
+      }
+      final recorder = _FakeTrackRecorder();
+      final container = ProviderContainer(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(database),
+          trackRecorderProvider.overrideWithValue(recorder),
+        ],
+      );
+      addTearDown(() async {
+        container.dispose();
+        await recorder.dispose();
+        await database.close();
+      });
+      final controller = container.read(recordingControllerProvider.notifier);
+      await controller.checkRecovery();
+      final recoveredId = container.read(recordingControllerProvider).activityId;
+      expect(traces.keys, contains(recoveredId));
+      final remainingId = traces.keys.singleWhere((id) => id != recoveredId);
+      if (discard) {
+        await controller.discard();
+      } else {
+        expect(await controller.finish('Recovered activity'), isTrue);
+      }
+      await controller.start();
+      final recovered = container.read(recordingControllerProvider);
+      expect(recovered.activityId, remainingId);
+      expect(recovered.hasRecoveredDraft, isTrue);
+      expect(recovered.snapshot.distanceMeters, traces[remainingId]!.distanceMeters);
+      expect(recorder.startCalls, 0);
+      expect((await database.select(database.activities).get()).length,
+          discard ? 1 : 2);
+    });
+  }
+
   test('recording draft is restored paused after restart', () async {
     final database = AppDatabase.memory();
     final id = await database.createActivityDraft(
@@ -917,6 +1063,8 @@ class _FakeTrackRecorder implements TrackRecorder {
   Completer<void>? startEntered;
   Completer<void>? startRelease;
   bool failStart = false;
+  bool failRestore = false;
+  int startCalls = 0;
   Completer<void>? stopEntered;
   Completer<void>? stopRelease;
 
@@ -934,6 +1082,7 @@ class _FakeTrackRecorder implements TrackRecorder {
 
   @override
   Future<void> start() async {
+    startCalls++;
     emit(
       const TrackRecorderSnapshot(
         status: TrackRecorderStatus.recording,
@@ -949,6 +1098,7 @@ class _FakeTrackRecorder implements TrackRecorder {
 
   @override
   Future<void> restore(TrackRecorderSnapshot snapshot) async {
+    if (failRestore) throw StateError('fixture recovery failure');
     emit(
       TrackRecorderSnapshot(
         status: TrackRecorderStatus.paused,
