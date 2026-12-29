@@ -257,7 +257,8 @@ void main() {
     expect(
       (rerouted.estimatedDuration.inSeconds - rerouted.distanceMeters).abs(),
       lessThan(2),
-      reason: 'Unaffected duration is proportional to cached geometry, '
+      reason:
+          'Unaffected duration is proportional to cached geometry, '
           'and the new span uses its provider duration.',
     );
   });
@@ -377,33 +378,36 @@ void main() {
     expect(extended.estimatedDuration, lessThan(limit));
   });
 
-  test('coincident partial route preserves zero ETA without extra routing', () async {
-    final engine = _RecordingSnappedRoutingEngine();
-    final container = containerWith(engine);
-    addTearDown(container.dispose);
-    final controller = container.read(routePlannerProvider.notifier);
-    const point = GeoPoint(latitude: 45, longitude: 11);
-    controller
-      ..addPoint(point)
-      ..addPoint(point);
-    await _flushAsync();
-    expect(
-      container.read(routePlannerProvider).estimatedDuration,
-      Duration.zero,
-    );
-    engine.requests.clear();
+  test(
+    'coincident partial route preserves zero ETA without extra routing',
+    () async {
+      final engine = _RecordingSnappedRoutingEngine();
+      final container = containerWith(engine);
+      addTearDown(container.dispose);
+      final controller = container.read(routePlannerProvider.notifier);
+      const point = GeoPoint(latitude: 45, longitude: 11);
+      controller
+        ..addPoint(point)
+        ..addPoint(point);
+      await _flushAsync();
+      expect(
+        container.read(routePlannerProvider).estimatedDuration,
+        Duration.zero,
+      );
+      engine.requests.clear();
 
-    controller.addPoint(point);
-    await _flushAsync();
+      controller.addPoint(point);
+      await _flushAsync();
 
-    expect(engine.requests, hasLength(1));
-    final extended = container.read(routePlannerProvider);
-    expect(extended.estimatedDuration, Duration.zero);
-    expect(extended.distanceMeters, 0);
-    expect(extended.isSnapped, isTrue);
-    expect(extended.hasRoutingError, isFalse);
-    expect(extended.canSave, isFalse);
-  });
+      expect(engine.requests, hasLength(1));
+      final extended = container.read(routePlannerProvider);
+      expect(extended.estimatedDuration, Duration.zero);
+      expect(extended.distanceMeters, 0);
+      expect(extended.isSnapped, isTrue);
+      expect(extended.hasRoutingError, isFalse);
+      expect(extended.canSave, isFalse);
+    },
+  );
 
   for (final resnapStart in [true, false]) {
     test('disconnected partial reroute falls back to one full route '
