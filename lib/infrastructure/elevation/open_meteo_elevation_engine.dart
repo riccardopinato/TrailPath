@@ -234,11 +234,28 @@ List<GeoPoint> resampleRouteByDistance(
     result.add(
       GeoPoint(
         latitude: before.latitude + (after.latitude - before.latitude) * ratio,
-        longitude:
-            before.longitude + (after.longitude - before.longitude) * ratio,
+        longitude: _interpolateSampleLongitude(
+          before.longitude,
+          after.longitude,
+          ratio.toDouble(),
+        ),
       ),
     );
   }
 
   return List<GeoPoint>.unmodifiable(result);
+}
+
+double _interpolateSampleLongitude(double from, double to, double ratio) {
+  if (ratio == 0) return from;
+  if (ratio == 1) return to;
+  // Haversine samples the short arc across the dateline. Interpolate the
+  // longitude on that same arc before wrapping it into the provider range.
+  var delta = to - from;
+  if (delta > 180) delta -= 360;
+  if (delta < -180) delta += 360;
+  final longitude = from + delta * ratio;
+  if (longitude > 180) return longitude - 360;
+  if (longitude < -180) return longitude + 360;
+  return longitude;
 }
