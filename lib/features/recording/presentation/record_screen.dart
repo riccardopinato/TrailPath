@@ -198,8 +198,7 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
           maxLength: 100,
           decoration: InputDecoration(labelText: strings.activityName),
           onChanged: (value) => draftName = value,
-          onFieldSubmitted: (value) =>
-              Navigator.of(context).pop(value.trim()),
+          onFieldSubmitted: (value) => Navigator.of(context).pop(value.trim()),
         ),
         actions: [
           TextButton(

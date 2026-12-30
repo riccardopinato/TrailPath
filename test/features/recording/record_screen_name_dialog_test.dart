@@ -68,31 +68,34 @@ void main() {
   }
 
   for (final keyboard in [false, true]) {
-    testWidgets('recording name commits after dialog exit; keyboard=$keyboard',
-        (tester) async {
-      final fixture = await mount(tester);
-      await showName(tester);
-      // TextField is present in both the legacy and the new TextFormField.
-      await tester.enterText(find.byType(TextField), '  Evening walk  ');
-      if (keyboard) {
-        await tester.testTextInput.receiveAction(TextInputAction.done);
-      } else {
-        await tester.tap(find.widgetWithText(FilledButton, strings.save));
-      }
-      // The pop Future resolves before the dialog's reverse transition.
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(tester.takeException(), isNull);
-      await tester.pumpAndSettle();
-      expect(fixture.savedNames, ['Evening walk']);
-      expect(find.byType(AlertDialog), findsNothing);
-      expect(find.text(strings.activitySaved), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
+    testWidgets(
+      'recording name commits after dialog exit; keyboard=$keyboard',
+      (tester) async {
+        final fixture = await mount(tester);
+        await showName(tester);
+        // TextField is present in both the legacy and the new TextFormField.
+        await tester.enterText(find.byType(TextField), '  Evening walk  ');
+        if (keyboard) {
+          await tester.testTextInput.receiveAction(TextInputAction.done);
+        } else {
+          await tester.tap(find.widgetWithText(FilledButton, strings.save));
+        }
+        // The pop Future resolves before the dialog's reverse transition.
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(tester.takeException(), isNull);
+        await tester.pumpAndSettle();
+        expect(fixture.savedNames, ['Evening walk']);
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(find.text(strings.activitySaved), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   }
 
-  testWidgets('cancel recording name never saves or disposes live editor',
-      (tester) async {
+  testWidgets('cancel recording name never saves or disposes live editor', (
+    tester,
+  ) async {
     final fixture = await mount(tester);
     await showName(tester);
     await tester.enterText(find.byType(TextField), 'Unsaved name');
