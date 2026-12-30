@@ -65,6 +65,8 @@ class AppLocalizations {
   String get route => _value('route');
   String get routeName => _value('routeName');
   String get routeSaved => _value('routeSaved');
+  String get routeSavedDraftRetained => _value('routeSavedDraftRetained');
+  String get routeSaveFailed => _value('routeSaveFailed');
   String get profileHiking => _value('profileHiking');
   String get profileTrailRun => _value('profileTrailRun');
   String get profileWalking => _value('profileWalking');
@@ -283,6 +285,9 @@ class AppLocalizations {
       'route': 'Percorso',
       'routeName': 'Nome percorso',
       'routeSaved': 'Percorso salvato',
+      'routeSavedDraftRetained':
+          'Percorso salvato. Il percorso corrente non è stato cancellato.',
+      'routeSaveFailed': 'Salvataggio non riuscito. Riprova.',
       'profileHiking': 'Trekking',
       'profileTrailRun': 'Trail run',
       'profileWalking': 'Passeggiata',
@@ -474,6 +479,9 @@ class AppLocalizations {
       'route': 'Route',
       'routeName': 'Route name',
       'routeSaved': 'Route saved',
+      'routeSavedDraftRetained':
+          'Route saved. The current draft has not been cleared.',
+      'routeSaveFailed': 'Could not save the route. Try again.',
       'profileHiking': 'Hiking',
       'profileTrailRun': 'Trail run',
       'profileWalking': 'Walking',
@@ -664,6 +672,9 @@ class AppLocalizations {
       'route': 'Ruta',
       'routeName': 'Nombre de la ruta',
       'routeSaved': 'Ruta guardada',
+      'routeSavedDraftRetained':
+          'Ruta guardada. No se ha borrado el borrador actual.',
+      'routeSaveFailed': 'No se pudo guardar la ruta. Inténtalo de nuevo.',
       'profileHiking': 'Senderismo',
       'profileTrailRun': 'Trail run',
       'profileWalking': 'Paseo',
@@ -856,6 +867,9 @@ class AppLocalizations {
       'route': 'Parcours',
       'routeName': 'Nom du parcours',
       'routeSaved': 'Parcours enregistré',
+      'routeSavedDraftRetained':
+          'Parcours enregistré. Le brouillon actuel est conservé.',
+      'routeSaveFailed': 'Impossible d’enregistrer le parcours. Réessayez.',
       'profileHiking': 'Randonnée',
       'profileTrailRun': 'Trail',
       'profileWalking': 'Marche',
@@ -1048,6 +1062,10 @@ class AppLocalizations {
       'route': 'Percurso',
       'routeName': 'Nome do percurso',
       'routeSaved': 'Percurso guardado',
+      'routeSavedDraftRetained':
+          'Percurso guardado. O rascunho atual não foi apagado.',
+      'routeSaveFailed':
+          'Não foi possível guardar o percurso. Tente novamente.',
       'profileHiking': 'Caminhada',
       'profileTrailRun': 'Trail run',
       'profileWalking': 'Passeio',

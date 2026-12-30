@@ -11,6 +11,122 @@ final routePlannerProvider =
       RoutePlannerController.new,
     );
 
+/// Non-auto-dispose: the save transaction and its receipt outlive the tab.
+final routePlannerSaveProvider =
+    NotifierProvider<RoutePlannerSaveController, RoutePlannerSaveState>(
+      RoutePlannerSaveController.new,
+    );
+
+enum RouteSaveOutcome { saved, savedDraftRetained, failed }
+
+class RoutePlannerSaveTicket {
+  RoutePlannerSaveTicket._(this.snapshot);
+
+  final RoutePlannerState snapshot;
+}
+
+class RoutePlannerSaveReceipt {
+  RoutePlannerSaveReceipt._(this.outcome);
+
+  final RouteSaveOutcome outcome;
+}
+
+class RoutePlannerSaveState {
+  const RoutePlannerSaveState({this.ticket, this.receipt});
+
+  final RoutePlannerSaveTicket? ticket;
+  final RoutePlannerSaveReceipt? receipt;
+
+  bool get isBusy => ticket != null;
+}
+
+class RoutePlannerSaveController extends Notifier<RoutePlannerSaveState> {
+  bool _active = false;
+  RoutePlannerSaveTicket? _committingTicket;
+
+  @override
+  RoutePlannerSaveState build() {
+    _active = true;
+    ref.onDispose(() {
+      _active = false;
+      _committingTicket = null;
+    });
+    return const RoutePlannerSaveState();
+  }
+
+  bool _owns(RoutePlannerSaveTicket ticket) =>
+      _active && identical(state.ticket, ticket);
+
+  RoutePlannerSaveTicket? begin() {
+    if (!_active || state.isBusy) {
+      return null;
+    }
+    final snapshot = ref.read(routePlannerProvider);
+    if (!snapshot.canSave) {
+      return null;
+    }
+    final ticket = RoutePlannerSaveTicket._(snapshot);
+    state = RoutePlannerSaveState(ticket: ticket, receipt: state.receipt);
+    return ticket;
+  }
+
+  /// Dismissing a naming dialog must not cancel an in-flight database write.
+  void cancel(RoutePlannerSaveTicket ticket) {
+    if (_owns(ticket) && !identical(_committingTicket, ticket)) {
+      state = RoutePlannerSaveState(receipt: state.receipt);
+    }
+  }
+
+  Future<void> commit(
+    RoutePlannerSaveTicket ticket,
+    Future<String> Function(RoutePlannerState snapshot) persist,
+  ) async {
+    if (!_owns(ticket) || _committingTicket != null) {
+      return;
+    }
+    _committingTicket = ticket;
+    var outcome = RouteSaveOutcome.failed;
+    try {
+      try {
+        await persist(ticket.snapshot);
+      } on Object {
+        return;
+      }
+
+      // The durable receipt is independent of the screen and map rendering.
+      outcome = RouteSaveOutcome.saved;
+      if (_owns(ticket)) {
+        try {
+          final cleared = ref
+              .read(routePlannerProvider.notifier)
+              .resetAfterSave(ticket.snapshot);
+          if (!cleared) {
+            outcome = RouteSaveOutcome.savedDraftRetained;
+          }
+        } on Object {
+          // Reconciliation is best effort after an acknowledged database
+          // commit; keep the truthful saved receipt, not a storage error.
+        }
+      }
+    } finally {
+      if (_owns(ticket)) {
+        _committingTicket = null;
+        state = RoutePlannerSaveState(
+          receipt: RoutePlannerSaveReceipt._(outcome),
+        );
+      }
+    }
+  }
+
+  bool acknowledgeReceipt(RoutePlannerSaveReceipt receipt) {
+    if (!_active || !identical(state.receipt, receipt)) {
+      return false;
+    }
+    state = RoutePlannerSaveState(ticket: state.ticket);
+    return true;
+  }
+}
+
 class RoutePlannerState {
   const RoutePlannerState({
     this.points = const [],
@@ -391,13 +507,19 @@ class RoutePlannerController extends Notifier<RoutePlannerState> {
     unawaited(_refreshRoute());
   }
 
-  void resetAfterSave() {
+  /// Reset only the exact draft represented by a completed save receipt.
+  /// A later edit (including a newly resolved route/elevation) stays intact.
+  bool resetAfterSave(RoutePlannerState savedSnapshot) {
+    if (!identical(state, savedSnapshot)) {
+      return false;
+    }
     _routingGeneration++;
     _elevationGeneration++;
     _undoStack.clear();
     _redoStack.clear();
     _legGeometries = const [];
     state = RoutePlannerState(profile: state.profile);
+    return true;
   }
 
   void importGpx(GpxDocument document) {

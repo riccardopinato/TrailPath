@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trail_path/core/domain/elevation_math.dart';
@@ -53,6 +55,96 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     state = container.read(routePlannerProvider);
     expect(state.points, hasLength(2));
+  });
+
+  test('save receipt cannot retire a newer edit or pending routing', () async {
+    final container = containerWith(const StraightLineRoutingEngine());
+    addTearDown(container.dispose);
+    final controller = container.read(routePlannerProvider.notifier);
+    const a = GeoPoint(latitude: 45.0, longitude: 11.0);
+    const b = GeoPoint(latitude: 45.01, longitude: 11.01);
+    const c = GeoPoint(latitude: 45.02, longitude: 11.02);
+
+    controller
+      ..addPoint(a)
+      ..addPoint(b);
+    await _flushAsync();
+    final saved = container.read(routePlannerProvider);
+    expect(saved.canSave, isTrue);
+
+    controller.addPoint(c);
+    final pending = container.read(routePlannerProvider);
+    expect(pending.points, [a, b, c]);
+    expect(controller.resetAfterSave(saved), isFalse);
+    expect(container.read(routePlannerProvider), same(pending));
+
+    await _flushAsync();
+    final completed = container.read(routePlannerProvider);
+    expect(completed.points, [a, b, c]);
+    expect(completed.canSave, isTrue);
+    expect(completed.canUndo, isTrue);
+    controller.undo();
+    await _flushAsync();
+    expect(container.read(routePlannerProvider).points, [a, b]);
+    expect(container.read(routePlannerProvider).canRedo, isTrue);
+
+    final latest = container.read(routePlannerProvider);
+    expect(controller.resetAfterSave(latest), isTrue);
+    final empty = container.read(routePlannerProvider);
+    expect(empty.points, isEmpty);
+    expect(empty.geometry, isEmpty);
+    expect(empty.canUndo, isFalse);
+    expect(empty.canRedo, isFalse);
+    expect(controller.resetAfterSave(saved), isFalse);
+    expect(container.read(routePlannerProvider), same(empty));
+  });
+
+  test('save gate holds the original ticket until its receipt', () async {
+    final container = containerWith(const StraightLineRoutingEngine());
+    addTearDown(container.dispose);
+    final planner = container.read(routePlannerProvider.notifier);
+    planner
+      ..addPoint(const GeoPoint(latitude: 45.0, longitude: 11.0))
+      ..addPoint(const GeoPoint(latitude: 45.01, longitude: 11.01));
+    await _flushAsync();
+    final gate = container.read(routePlannerSaveProvider.notifier);
+    final naming = gate.begin()!;
+    expect(gate.begin(), isNull);
+    gate.cancel(naming);
+    expect(container.read(routePlannerSaveProvider).isBusy, isFalse);
+
+    final ticket = gate.begin()!;
+    final result = Completer<String>();
+    var writes = 0;
+    final pending = gate.commit(ticket, (snapshot) {
+      expect(snapshot, same(ticket.snapshot));
+      writes++;
+      return result.future;
+    });
+    gate.cancel(ticket);
+    expect(container.read(routePlannerSaveProvider).isBusy, isTrue);
+    expect(gate.begin(), isNull);
+    await gate.commit(ticket, (_) async {
+      writes++;
+      return 'unexpected';
+    });
+    expect(writes, 1);
+
+    planner.addPoint(const GeoPoint(latitude: 45.02, longitude: 11.02));
+    await _flushAsync();
+    final newer = container.read(routePlannerProvider);
+    result.complete('saved-original');
+    await pending;
+    final saved = container.read(routePlannerSaveProvider);
+    expect(saved.isBusy, isFalse);
+    expect(saved.receipt!.outcome, RouteSaveOutcome.savedDraftRetained);
+    expect(container.read(routePlannerProvider), same(newer));
+
+    final retry = gate.begin()!;
+    expect(gate.acknowledgeReceipt(saved.receipt!), isTrue);
+    expect(container.read(routePlannerSaveProvider).ticket, same(retry));
+    expect(gate.acknowledgeReceipt(saved.receipt!), isFalse);
+    gate.cancel(retry);
   });
 
   test('changing route profile recalculates estimated duration', () async {
