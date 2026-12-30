@@ -8,6 +8,7 @@ import 'package:trail_path/core/domain/battery_policy.dart';
 import 'package:trail_path/core/domain/models.dart';
 import 'package:trail_path/core/services/service_contracts.dart';
 import 'package:trail_path/core/services/service_providers.dart';
+import 'package:trail_path/features/outdoor/application/battery_mode_controller.dart';
 import 'package:trail_path/features/recording/application/recording_controller.dart';
 import 'package:trail_path/infrastructure/permissions/runtime_permission_service.dart';
 
@@ -982,11 +983,229 @@ void main() {
     expect(state.snapshot.distanceMeters, 280);
 
     await controller.resume();
-    expect(
-      container.read(recordingControllerProvider).snapshot.status,
-      TrackRecorderStatus.recording,
-    );
+    final resumed = container.read(recordingControllerProvider);
+    expect(resumed.snapshot.status, TrackRecorderStatus.recording);
+    expect(resumed.hasRecoveredDraft, isFalse);
   });
+
+  test('denied resume preserves the recovered draft and discard', () async {
+    final database = AppDatabase.memory();
+    final id = await database.createActivityDraft(profile: RouteProfile.hiking);
+    final trace = _recordingTrace(3, 250);
+    await database.updateActivityDraft(activityId: id, snapshot: trace);
+    final recorder = _FakeTrackRecorder();
+    final permissions = _DeferredPermissions();
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(database),
+        trackRecorderProvider.overrideWithValue(recorder),
+        runtimePermissionProvider.overrideWithValue(permissions),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await recorder.dispose();
+      await database.close();
+    });
+
+    final controller = container.read(recordingControllerProvider.notifier);
+    await controller.checkRecovery();
+    final resume = controller.resume();
+    await permissions.entered.future;
+    expect(
+      container.read(recordingControllerProvider).hasRecoveredDraft,
+      isTrue,
+    );
+    permissions.release.completeError(StateError('permission failure'));
+    await resume;
+
+    final recovered = container.read(recordingControllerProvider);
+    expect(recovered.hasRecoveredDraft, isTrue);
+    expect(recovered.activityId, id);
+    expect(recovered.snapshot.status, TrackRecorderStatus.paused);
+    expect(recovered.error, contains('permission failure'));
+    expect((await database.latestRecoverableActivity())!.id, id);
+
+    await controller.discard();
+    expect(await database.latestRecoverableActivity(), isNull);
+  });
+
+  test('failed native resume keeps recovery visible until retry succeeds', () async {
+    final database = AppDatabase.memory();
+    final id = await database.createActivityDraft(profile: RouteProfile.hiking);
+    await database.updateActivityDraft(
+      activityId: id,
+      snapshot: _recordingTrace(3, 250),
+    );
+    final recorder = _FakeTrackRecorder()..failResume = true;
+    final permissions = _DeferredPermissions()..release.complete();
+    final container = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(database),
+        trackRecorderProvider.overrideWithValue(recorder),
+        runtimePermissionProvider.overrideWithValue(permissions),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await recorder.dispose();
+      await database.close();
+    });
+
+    final controller = container.read(recordingControllerProvider.notifier);
+    await controller.checkRecovery();
+    await controller.resume();
+    final recovered = container.read(recordingControllerProvider);
+    expect(recovered.hasRecoveredDraft, isTrue);
+    expect(recovered.activityId, id);
+    expect(recovered.snapshot.status, TrackRecorderStatus.paused);
+    expect(recovered.error, contains('fixture resume failure'));
+    // Native rollback is delivered through an asynchronous broadcast.
+    // The late paused snapshot must not clear the error or recovery affordance.
+    await Future<void>.delayed(Duration.zero);
+    final afterRollback = container.read(recordingControllerProvider);
+    expect(afterRollback.snapshot.status, TrackRecorderStatus.paused);
+    expect(afterRollback.hasRecoveredDraft, isTrue);
+    expect(afterRollback.error, contains('fixture resume failure'));
+    expect(afterRollback.activityId, id);
+
+    recorder.failResume = false;
+    await controller.resume();
+    final resumed = container.read(recordingControllerProvider);
+    expect(resumed.hasRecoveredDraft, isFalse);
+    expect(resumed.snapshot.status, TrackRecorderStatus.recording);
+    expect(resumed.activityId, id);
+    expect(resumed.error, isNull);
+  });
+
+  test(
+    'battery mode changes wait out failed native resume and apply latest',
+    () async {
+      final database = AppDatabase.memory();
+      final id = await database.createActivityDraft(
+        profile: RouteProfile.hiking,
+      );
+      await database.updateActivityDraft(
+        activityId: id,
+        snapshot: _recordingTrace(3, 250),
+      );
+      final recorder = _FakeTrackRecorder()
+        ..failResume = true
+        ..resumeEntered = Completer<void>()
+        ..resumeRelease = Completer<void>();
+      final permissions = _DeferredPermissions()..release.complete();
+      final container = ProviderContainer(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(database),
+          trackRecorderProvider.overrideWithValue(recorder),
+          runtimePermissionProvider.overrideWithValue(permissions),
+        ],
+      );
+      addTearDown(() async {
+        container.dispose();
+        await recorder.dispose();
+        await database.close();
+      });
+      final controller = container.read(recordingControllerProvider.notifier);
+      await controller.checkRecovery();
+      final resuming = controller.resume();
+      await recorder.resumeEntered!.future;
+      await Future<void>.delayed(Duration.zero);
+      final battery = container.read(batteryModeProvider.notifier);
+      await battery.setMode(BatteryMode.saver);
+      await battery.setMode(BatteryMode.performance);
+      expect(recorder.mode, BatteryMode.balanced);
+      recorder.resumeRelease!.complete();
+      await resuming;
+      await Future<void>.delayed(Duration.zero);
+      final recovered = container.read(recordingControllerProvider);
+      expect(recorder.mode, BatteryMode.performance);
+      expect(recovered.activityId, id);
+      expect(recovered.hasRecoveredDraft, isTrue);
+      expect(recovered.snapshot.status, TrackRecorderStatus.paused);
+      expect(recovered.error, contains('fixture resume failure'));
+      recorder.failResume = false;
+      recorder.resumeEntered = recorder.resumeRelease = null;
+      await controller.resume();
+      await Future<void>.delayed(Duration.zero);
+      final resumed = container.read(recordingControllerProvider);
+      expect(resumed.snapshot.status, TrackRecorderStatus.recording);
+      expect(resumed.hasRecoveredDraft, isFalse);
+      expect(resumed.activityId, id);
+      expect(resumed.error, isNull);
+    },
+  );
+
+  test(
+    'stalled deferred battery rebind does not fence pause or finish',
+    () async {
+      final database = AppDatabase.memory();
+      final id = await database.createActivityDraft(
+        profile: RouteProfile.hiking,
+      );
+      await database.updateActivityDraft(
+        activityId: id,
+        snapshot: _recordingTrace(3, 250),
+      );
+      final recorder = _FakeTrackRecorder()
+        ..resumeEntered = Completer<void>()
+        ..resumeRelease = Completer<void>()
+        ..blockBatteryMode = BatteryMode.performance
+        ..batteryEntered = Completer<void>()
+        ..batteryRelease = Completer<void>();
+      final permissions = _DeferredPermissions()..release.complete();
+      final container = ProviderContainer(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(database),
+          trackRecorderProvider.overrideWithValue(recorder),
+          runtimePermissionProvider.overrideWithValue(permissions),
+        ],
+      );
+      addTearDown(() async {
+        if (!recorder.batteryRelease!.isCompleted) {
+          recorder.batteryRelease!.complete();
+        }
+        container.dispose();
+        await recorder.dispose();
+        await database.close();
+      });
+      final controller = container.read(recordingControllerProvider.notifier);
+      await controller.checkRecovery();
+      final resuming = controller.resume();
+      await recorder.resumeEntered!.future;
+      await Future<void>.delayed(Duration.zero);
+      await container
+          .read(batteryModeProvider.notifier)
+          .setMode(BatteryMode.performance);
+      expect(recorder.mode, BatteryMode.balanced);
+      recorder.resumeRelease!.complete();
+      await resuming.timeout(const Duration(seconds: 5));
+      await recorder.batteryEntered!.future.timeout(const Duration(seconds: 5));
+      expect(recorder.batteryRelease!.isCompleted, isFalse);
+
+      await controller.pause().timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        container.read(recordingControllerProvider).snapshot.status,
+        TrackRecorderStatus.paused,
+      );
+      expect(recorder.batteryRelease!.isCompleted, isFalse);
+      expect(
+        await controller
+            .finish('Recovered route')
+            .timeout(const Duration(seconds: 5)),
+        isTrue,
+      );
+      expect(recorder.batteryRelease!.isCompleted, isFalse);
+      recorder.batteryRelease!.completeError(
+        StateError('obsolete battery rebind'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      final finished = container.read(recordingControllerProvider);
+      expect(finished.activityId, isNull);
+      expect(finished.error, isNull);
+    },
+  );
 
   test('discard removes recoverable draft', () async {
     final database = AppDatabase.memory();
@@ -1075,11 +1294,17 @@ class _FakeTrackRecorder implements TrackRecorder {
   Stream<TrackRecorderSnapshot> get snapshots => _controller.stream;
 
   BatteryMode mode = BatteryMode.balanced;
+  BatteryMode? blockBatteryMode;
+  Completer<void>? batteryEntered;
+  Completer<void>? batteryRelease;
   int stopCalls = 0;
   Completer<void>? startEntered;
   Completer<void>? startRelease;
   bool failStart = false;
   bool failRestore = false;
+  bool failResume = false;
+  Completer<void>? resumeEntered;
+  Completer<void>? resumeRelease;
   int startCalls = 0;
   Completer<void>? stopEntered;
   Completer<void>? stopRelease;
@@ -1087,6 +1312,12 @@ class _FakeTrackRecorder implements TrackRecorder {
   @override
   Future<void> setBatteryMode(BatteryMode value) async {
     mode = value;
+    if (value == blockBatteryMode) {
+      batteryEntered?.complete();
+      if (batteryRelease != null) {
+        await batteryRelease!.future;
+      }
+    }
   }
 
   void emitError(Object error) => _controller.addError(error);
@@ -1150,6 +1381,12 @@ class _FakeTrackRecorder implements TrackRecorder {
         elapsed: _snapshot.elapsed,
       ),
     );
+    resumeEntered?.complete();
+    if (resumeRelease != null) await resumeRelease!.future;
+    if (failResume) {
+      await pause();
+      throw StateError('fixture resume failure');
+    }
   }
 
   @override

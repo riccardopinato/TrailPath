@@ -40,6 +40,8 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
   bool _locationBusy = true;
   bool _styleReady = false;
   bool _searchBusy = false;
+  RoutePlannerSaveController? _saveGate;
+  RoutePlannerSaveTicket? _saveTicket;
   PlaceSearchResult? _searchResult;
   int? _selectedWaypointIndex;
   bool _routeSelected = false;
@@ -65,11 +67,44 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
   @override
   void initState() {
     super.initState();
+    ref.listenManual<RoutePlannerSaveState>(routePlannerSaveProvider, (
+      _,
+      next,
+    ) {
+      final receipt = next.receipt;
+      if (receipt == null) {
+        return;
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            !ref
+                .read(routePlannerSaveProvider.notifier)
+                .acknowledgeReceipt(receipt)) {
+          return;
+        }
+        final strings = AppLocalizations.of(context);
+        final message = switch (receipt.outcome) {
+          RouteSaveOutcome.saved => strings.routeSaved,
+          RouteSaveOutcome.savedDraftRetained =>
+            strings.routeSavedDraftRetained,
+          RouteSaveOutcome.failed => strings.routeSaveFailed,
+        };
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
+      });
+    }, fireImmediately: true);
     Future<void>.microtask(_initializeLocation);
   }
 
   @override
   void dispose() {
+    final gate = _saveGate;
+    final ticket = _saveTicket;
+    if (gate != null && ticket != null) {
+      // A tab switch may dispose this widget during a save. Only a naming
+      // ticket can be cancelled; a committing ticket completes in its provider.
+      scheduleMicrotask(() => gate.cancel(ticket));
+    }
     _positionSubscription?.cancel();
     _searchController.dispose();
     _mapController?.dispose();
@@ -1084,71 +1119,73 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
 
   Future<void> _saveRoute() async {
     final database = ref.read(appDatabaseProvider);
-    final plannerController = ref.read(routePlannerProvider.notifier);
-    final planner = ref.read(routePlannerProvider);
-    if (!planner.canSave) {
+    final gate = ref.read(routePlannerSaveProvider.notifier);
+    final ticket = gate.begin();
+    if (ticket == null) {
       return;
     }
-
+    _saveGate = gate;
+    _saveTicket = ticket;
+    final planner = ticket.snapshot;
     final strings = AppLocalizations.of(context);
-    final nameController = TextEditingController(
-      text: planner.importedName?.trim().isNotEmpty == true
-          ? planner.importedName!.trim()
-          : '${strings.route} ${DateTime.now().day}/${DateTime.now().month}',
-    );
+    final initialName = planner.importedName?.trim().isNotEmpty == true
+        ? planner.importedName!.trim()
+        : '${strings.route} ${DateTime.now().day}/${DateTime.now().month}';
+    var draftName = initialName;
 
-    final name = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(strings.saveRoute),
-        content: TextField(
-          controller: nameController,
-          autofocus: true,
-          maxLength: 80,
-          decoration: InputDecoration(labelText: strings.routeName),
-          onSubmitted: (value) => Navigator.of(context).pop(value.trim()),
+    try {
+      final name = await showDialog<String>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(strings.saveRoute),
+          // TextFormField owns its controller until the exiting dialog is
+          // disposed; the showDialog future may resolve before that animation.
+          content: TextFormField(
+            initialValue: initialName,
+            autofocus: true,
+            maxLength: 80,
+            decoration: InputDecoration(labelText: strings.routeName),
+            onChanged: (value) => draftName = value,
+            onFieldSubmitted: (value) =>
+                Navigator.of(context).pop(value.trim()),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(strings.cancel),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(draftName.trim()),
+              child: Text(strings.save),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: Text(strings.cancel),
-          ),
-          FilledButton(
-            onPressed: () =>
-                Navigator.of(context).pop(nameController.text.trim()),
-            child: Text(strings.save),
-          ),
-        ],
-      ),
-    );
-    nameController.dispose();
+      );
 
-    if (!mounted || name == null || name.trim().isEmpty) {
-      return;
-    }
-
-    await database.savePlannedRoute(
-      name: name.trim(),
-      profile: planner.profile.name,
-      waypointsData: planner.points,
-      geometryData: planner.elevationProfile.isAvailable
-          ? planner.elevationProfile.points
-          : planner.geometry,
-      distanceMeters: planner.distanceMeters,
-      ascentMeters: planner.ascentMeters,
-      descentMeters: planner.descentMeters,
-      estimatedDuration: planner.estimatedDuration,
-    );
-
-    if (!mounted) {
-      return;
-    }
-    plannerController.resetAfterSave();
-    await _syncPlannerAnnotations();
-
-    if (mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(strings.routeSaved)));
+      if (!mounted || name == null || name.trim().isEmpty) {
+        return;
+      }
+      await gate.commit(
+        ticket,
+        (snapshot) => database.savePlannedRoute(
+          name: name.trim(),
+          profile: snapshot.profile.name,
+          waypointsData: snapshot.points,
+          geometryData: snapshot.elevationProfile.isAvailable
+              ? snapshot.elevationProfile.points
+              : snapshot.geometry,
+          distanceMeters: snapshot.distanceMeters,
+          ascentMeters: snapshot.ascentMeters,
+          descentMeters: snapshot.descentMeters,
+          estimatedDuration: snapshot.estimatedDuration,
+        ),
+      );
+    } finally {
+      gate.cancel(ticket);
+      if (identical(_saveTicket, ticket)) {
+        _saveTicket = null;
+        _saveGate = null;
+      }
     }
   }
 
@@ -1157,11 +1194,18 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
     final strings = AppLocalizations.of(context);
     final dark = Theme.of(context).brightness == Brightness.dark;
     final planner = ref.watch(routePlannerProvider);
+    final saving = ref.watch(routePlannerSaveProvider).isBusy;
 
     ref.listen<RoutePlannerState>(routePlannerProvider, (previous, next) {
       if (previous?.geometry != next.geometry ||
           previous?.isRouting != next.isRouting) {
-        unawaited(_syncPlannerAnnotations());
+        // Map rendering is not a storage receipt. A platform annotation
+        // failure must not change the result of a completed route save.
+        unawaited(
+          _syncPlannerAnnotations().catchError((Object error) {
+            debugPrint('Planner annotation refresh failed.');
+          }),
+        );
       }
     });
 
@@ -1424,7 +1468,7 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
               onClear: planner.points.isEmpty ? null : _clearRoute,
               onImport: _importGpx,
               onShare: planner.canSave ? _shareCurrentGpx : null,
-              onSave: planner.canSave ? _saveRoute : null,
+              onSave: planner.canSave && !saving ? _saveRoute : null,
               onElevationSampleFocused: (sample) => unawaited(
                 _focusElevationSample(planner.elevationProfile, sample),
               ),

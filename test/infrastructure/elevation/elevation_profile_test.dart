@@ -83,6 +83,59 @@ void main() {
     expect(sampled.last.latitude, closeTo(points.last.latitude, 0.000001));
   });
 
+  test('route resampling follows the short arc across the dateline', () {
+    const points = [
+      GeoPoint(latitude: 0, longitude: 179),
+      GeoPoint(latitude: 0, longitude: -179),
+      GeoPoint(latitude: 0, longitude: -178.99),
+      GeoPoint(latitude: 0, longitude: -178.98),
+    ];
+
+    for (final route in [points, points.reversed.toList()]) {
+      final sampled = resampleRouteByDistance(route, maxPoints: 3);
+      expect(sampled, hasLength(3));
+      expect(sampled.first.longitude, route.first.longitude);
+      expect(sampled.last.longitude, route.last.longitude);
+      expect(sampled[1].longitude.abs(), greaterThan(179));
+      expect(sampled[1].longitude.abs(), lessThanOrEqualTo(180));
+    }
+  });
+
+  test('elevation request samples the dateline, not Greenwich', () async {
+    final engine = OpenMeteoElevationEngine(
+      maxSamples: 3,
+      client: MockClient((request) async {
+        final longitudes = request.url.queryParameters['longitude']!
+            .split(',')
+            .map(double.parse)
+            .toList();
+        expect(longitudes, hasLength(3));
+        expect(longitudes.first, 179);
+        expect(longitudes[1].abs(), greaterThan(179));
+        expect(longitudes[1].abs(), lessThanOrEqualTo(180));
+        expect(longitudes.last, -178.98);
+        return http.Response(
+          jsonEncode({
+            'elevation': [100.0, 110.0, 120.0],
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(engine.dispose);
+
+    final profile = await engine.resolve(const [
+      GeoPoint(latitude: 0, longitude: 179),
+      GeoPoint(latitude: 0, longitude: -179),
+      GeoPoint(latitude: 0, longitude: -178.99),
+      GeoPoint(latitude: 0, longitude: -178.98),
+    ]);
+
+    expect(profile.isAvailable, isTrue);
+    expect(profile.samples, hasLength(3));
+    expect(profile.samples.last.distanceMeters, lessThan(230000));
+  });
+
   test(
     'elevation engine retries transient failures and returns a profile',
     () async {

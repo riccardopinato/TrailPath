@@ -42,6 +42,75 @@ Position samplePosition(
 );
 
 void main() {
+  for (final superseded in [false, true]) {
+    recorderTest(
+      'resume failure respects native session ownership (superseded=$superseded)',
+      () async {
+        final feed = StreamController<Position>.broadcast();
+        final permissionEntered = Completer<void>();
+        final stalledPermission = Completer<LocationPermission>();
+        var permissionCalls = 0;
+        var wall = DateTime.utc(2026, 12, 27);
+        final recorder = GeolocatorTrackRecorder(
+          isLocationServiceEnabled: () async => true,
+          checkPermission: () {
+            if (++permissionCalls == 2) {
+              permissionEntered.complete();
+              return stalledPermission.future;
+            }
+            return Future.value(LocationPermission.whileInUse);
+          },
+          positionStream: (_) => feed.stream,
+          wallNow: () => wall,
+        );
+        final events = <TrackRecorderSnapshot>[];
+        final errors = <Object>[];
+        final subscription = recorder.snapshots.listen(
+          events.add,
+          onError: (Object error) => errors.add(error),
+        );
+        addTearDown(() async {
+          await subscription.cancel();
+          await recorder.dispose();
+          await closeFeed(feed);
+        });
+        await recorder.start();
+        feed.add(samplePosition(45, 100, wall));
+        await settleEvents();
+        final first = events.last.points.single;
+        await recorder.pause();
+        wall = wall.add(const Duration(seconds: 20));
+        final resuming = recorder.resume();
+        final observed = superseded
+            ? resuming
+            : expectLater(resuming, throwsA(isA<StateError>()));
+        await permissionEntered.future;
+        if (superseded) await recorder.setBatteryMode(BatteryMode.saver);
+        stalledPermission.completeError(
+          StateError('stalled permission failure'),
+        );
+        await observed;
+        await settleEvents();
+        expect(events.last.points, [first]);
+        expect(errors, isEmpty);
+        if (!superseded) {
+          expect(events.last.status, TrackRecorderStatus.paused);
+          await recorder.resume();
+        }
+        await settleEvents();
+        expect(events.last.status, TrackRecorderStatus.recording);
+        feed.add(
+          samplePosition(45.001, 110, wall.add(const Duration(seconds: 1))),
+        );
+        await settleEvents();
+        expect(events.last.points, hasLength(2));
+        expect(events.last.points.first, first);
+        expect(events.last.status, TrackRecorderStatus.recording);
+        expect(errors, isEmpty);
+      },
+    );
+  }
+
   recorderTest(
     'malformed native GPS fixes never enter trace or alter its anchor',
     () async {

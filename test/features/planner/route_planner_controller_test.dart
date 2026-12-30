@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trail_path/core/domain/elevation_math.dart';
@@ -53,6 +55,96 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     state = container.read(routePlannerProvider);
     expect(state.points, hasLength(2));
+  });
+
+  test('save receipt cannot retire a newer edit or pending routing', () async {
+    final container = containerWith(const StraightLineRoutingEngine());
+    addTearDown(container.dispose);
+    final controller = container.read(routePlannerProvider.notifier);
+    const a = GeoPoint(latitude: 45.0, longitude: 11.0);
+    const b = GeoPoint(latitude: 45.01, longitude: 11.01);
+    const c = GeoPoint(latitude: 45.02, longitude: 11.02);
+
+    controller
+      ..addPoint(a)
+      ..addPoint(b);
+    await _flushAsync();
+    final saved = container.read(routePlannerProvider);
+    expect(saved.canSave, isTrue);
+
+    controller.addPoint(c);
+    final pending = container.read(routePlannerProvider);
+    expect(pending.points, [a, b, c]);
+    expect(controller.resetAfterSave(saved), isFalse);
+    expect(container.read(routePlannerProvider), same(pending));
+
+    await _flushAsync();
+    final completed = container.read(routePlannerProvider);
+    expect(completed.points, [a, b, c]);
+    expect(completed.canSave, isTrue);
+    expect(completed.canUndo, isTrue);
+    controller.undo();
+    await _flushAsync();
+    expect(container.read(routePlannerProvider).points, [a, b]);
+    expect(container.read(routePlannerProvider).canRedo, isTrue);
+
+    final latest = container.read(routePlannerProvider);
+    expect(controller.resetAfterSave(latest), isTrue);
+    final empty = container.read(routePlannerProvider);
+    expect(empty.points, isEmpty);
+    expect(empty.geometry, isEmpty);
+    expect(empty.canUndo, isFalse);
+    expect(empty.canRedo, isFalse);
+    expect(controller.resetAfterSave(saved), isFalse);
+    expect(container.read(routePlannerProvider), same(empty));
+  });
+
+  test('save gate holds the original ticket until its receipt', () async {
+    final container = containerWith(const StraightLineRoutingEngine());
+    addTearDown(container.dispose);
+    final planner = container.read(routePlannerProvider.notifier);
+    planner
+      ..addPoint(const GeoPoint(latitude: 45.0, longitude: 11.0))
+      ..addPoint(const GeoPoint(latitude: 45.01, longitude: 11.01));
+    await _flushAsync();
+    final gate = container.read(routePlannerSaveProvider.notifier);
+    final naming = gate.begin()!;
+    expect(gate.begin(), isNull);
+    gate.cancel(naming);
+    expect(container.read(routePlannerSaveProvider).isBusy, isFalse);
+
+    final ticket = gate.begin()!;
+    final result = Completer<String>();
+    var writes = 0;
+    final pending = gate.commit(ticket, (snapshot) {
+      expect(snapshot, same(ticket.snapshot));
+      writes++;
+      return result.future;
+    });
+    gate.cancel(ticket);
+    expect(container.read(routePlannerSaveProvider).isBusy, isTrue);
+    expect(gate.begin(), isNull);
+    await gate.commit(ticket, (_) async {
+      writes++;
+      return 'unexpected';
+    });
+    expect(writes, 1);
+
+    planner.addPoint(const GeoPoint(latitude: 45.02, longitude: 11.02));
+    await _flushAsync();
+    final newer = container.read(routePlannerProvider);
+    result.complete('saved-original');
+    await pending;
+    final saved = container.read(routePlannerSaveProvider);
+    expect(saved.isBusy, isFalse);
+    expect(saved.receipt!.outcome, RouteSaveOutcome.savedDraftRetained);
+    expect(container.read(routePlannerProvider), same(newer));
+
+    final retry = gate.begin()!;
+    expect(gate.acknowledgeReceipt(saved.receipt!), isTrue);
+    expect(container.read(routePlannerSaveProvider).ticket, same(retry));
+    expect(gate.acknowledgeReceipt(saved.receipt!), isFalse);
+    gate.cancel(retry);
   });
 
   test('changing route profile recalculates estimated duration', () async {
@@ -226,7 +318,8 @@ void main() {
   });
 
   test('moving a waypoint reroutes only its neighboring span', () async {
-    final engine = _RecordingSnappedRoutingEngine();
+    // Provider distance can differ from its geometry length.
+    final engine = _RecordingSnappedRoutingEngine()..distanceMultiplier = 1.5;
     final container = containerWith(engine);
     addTearDown(container.dispose);
 
@@ -249,10 +342,164 @@ void main() {
 
     expect(engine.requests, hasLength(1));
     expect(engine.requests.single.points, hasLength(3));
-    expect(container.read(routePlannerProvider).points, hasLength(4));
-    expect(container.read(routePlannerProvider).editHandles, hasLength(3));
-    expect(container.read(routePlannerProvider).canSave, isTrue);
+    final rerouted = container.read(routePlannerProvider);
+    expect(rerouted.points, hasLength(4));
+    expect(rerouted.editHandles, hasLength(3));
+    expect(rerouted.canSave, isTrue);
+    expect(
+      (rerouted.estimatedDuration.inSeconds - rerouted.distanceMeters).abs(),
+      lessThan(2),
+      reason:
+          'Unaffected duration is proportional to cached geometry, '
+          'and the new span uses its provider duration.',
+    );
   });
+
+  test('removing an endpoint retains a proportional provider ETA', () async {
+    final engine = _RecordingSnappedRoutingEngine()..distanceMultiplier = 1.5;
+    final container = containerWith(engine);
+    addTearDown(container.dispose);
+    final controller = container.read(routePlannerProvider.notifier);
+    controller
+      ..addPoint(const GeoPoint(latitude: 45, longitude: 11))
+      ..addPoint(const GeoPoint(latitude: 45.01, longitude: 11.01))
+      ..addPoint(const GeoPoint(latitude: 45.02, longitude: 11.02));
+    await _flushAsync();
+    final baseline = container.read(routePlannerProvider);
+    expect(baseline.canSave, isTrue);
+    expect(
+      baseline.distanceMeters,
+      greaterThan(calculateRouteDistanceMeters(baseline.geometry)),
+    );
+    engine.requests.clear();
+
+    controller.removePoint(2);
+    await _flushAsync();
+
+    final remaining = container.read(routePlannerProvider);
+    expect(engine.requests, isEmpty);
+    expect(remaining.canSave, isTrue);
+    expect(remaining.points, hasLength(2));
+    expect(
+      (remaining.estimatedDuration.inSeconds - remaining.distanceMeters).abs(),
+      lessThan(2),
+    );
+  });
+
+  for (final invalid in [Duration.zero, const Duration(seconds: -1)]) {
+    test('partial reroute falls back for invalid span ETA: $invalid', () async {
+      final engine = _RecordingSnappedRoutingEngine();
+      final container = containerWith(engine);
+      addTearDown(container.dispose);
+      final controller = container.read(routePlannerProvider.notifier);
+      controller
+        ..addPoint(const GeoPoint(latitude: 45, longitude: 11))
+        ..addPoint(const GeoPoint(latitude: 45.01, longitude: 11.01));
+      await _flushAsync();
+      final baseline = container.read(routePlannerProvider);
+      engine.nextDuration = invalid;
+      engine.requests.clear();
+
+      controller.addPoint(const GeoPoint(latitude: 45.02, longitude: 11.02));
+      await _flushAsync();
+
+      final extended = container.read(routePlannerProvider);
+      expect(engine.requests, hasLength(1));
+      expect(extended.canSave, isTrue);
+      final oldGeometryDistance = calculateRouteDistanceMeters(
+        baseline.geometry,
+      );
+      final addedDistance = extended.distanceMeters - oldGeometryDistance;
+      // Default hiking fallback is 4.5 km/h, i.e. 0.8 seconds per metre.
+      final expected =
+          baseline.estimatedDuration.inSeconds + (addedDistance * 0.8).round();
+      expect(extended.estimatedDuration.inSeconds, closeTo(expected, 2));
+    });
+  }
+
+  test('partial reroute falls back for missing baseline ETA', () async {
+    final engine = _RecordingSnappedRoutingEngine()
+      ..nextDuration = Duration.zero;
+    final container = containerWith(engine);
+    addTearDown(container.dispose);
+    final controller = container.read(routePlannerProvider.notifier);
+    controller
+      ..addPoint(const GeoPoint(latitude: 45, longitude: 11))
+      ..addPoint(const GeoPoint(latitude: 45.01, longitude: 11.01));
+    await _flushAsync();
+    final baseline = container.read(routePlannerProvider);
+    expect(baseline.estimatedDuration, Duration.zero);
+    engine.requests.clear();
+
+    controller.addPoint(const GeoPoint(latitude: 45.02, longitude: 11.02));
+    await _flushAsync();
+
+    final extended = container.read(routePlannerProvider);
+    expect(engine.requests, hasLength(1));
+    expect(extended.canSave, isTrue);
+    final oldDistance = calculateRouteDistanceMeters(baseline.geometry);
+    final addedDistance = extended.distanceMeters - oldDistance;
+    final expected = (oldDistance * 0.8).round() + addedDistance.round();
+    expect(extended.estimatedDuration.inSeconds, closeTo(expected, 2));
+  });
+
+  test('partial ETA overflow falls back to one full route', () async {
+    const limit = Duration(seconds: 9007199254);
+    final engine = _RecordingSnappedRoutingEngine()..nextDuration = limit;
+    final container = containerWith(engine);
+    addTearDown(container.dispose);
+    final controller = container.read(routePlannerProvider.notifier);
+    controller
+      ..addPoint(const GeoPoint(latitude: 45, longitude: 11))
+      ..addPoint(const GeoPoint(latitude: 45.01, longitude: 11.01));
+    await _flushAsync();
+    expect(container.read(routePlannerProvider).estimatedDuration, limit);
+    engine.requests.clear();
+    engine.nextDuration = limit;
+
+    controller.addPoint(const GeoPoint(latitude: 45.02, longitude: 11.02));
+    await _flushAsync();
+
+    expect(engine.requests.map((request) => request.points.length), [2, 3]);
+    final extended = container.read(routePlannerProvider);
+    expect(extended.canSave, isTrue);
+    expect(
+      extended.estimatedDuration.inSeconds,
+      closeTo(extended.distanceMeters, 2),
+    );
+    expect(extended.estimatedDuration, lessThan(limit));
+  });
+
+  test(
+    'coincident partial route preserves zero ETA without extra routing',
+    () async {
+      final engine = _RecordingSnappedRoutingEngine();
+      final container = containerWith(engine);
+      addTearDown(container.dispose);
+      final controller = container.read(routePlannerProvider.notifier);
+      const point = GeoPoint(latitude: 45, longitude: 11);
+      controller
+        ..addPoint(point)
+        ..addPoint(point);
+      await _flushAsync();
+      expect(
+        container.read(routePlannerProvider).estimatedDuration,
+        Duration.zero,
+      );
+      engine.requests.clear();
+
+      controller.addPoint(point);
+      await _flushAsync();
+
+      expect(engine.requests, hasLength(1));
+      final extended = container.read(routePlannerProvider);
+      expect(extended.estimatedDuration, Duration.zero);
+      expect(extended.distanceMeters, 0);
+      expect(extended.isSnapped, isTrue);
+      expect(extended.hasRoutingError, isFalse);
+      expect(extended.canSave, isFalse);
+    },
+  );
 
   for (final resnapStart in [true, false]) {
     test('disconnected partial reroute falls back to one full route '
@@ -529,6 +776,8 @@ class _RecordingSnappedRoutingEngine implements RoutingEngine {
   bool resnapLastNextRequest = false;
   bool failAfterResnap = false;
   bool _failNextRequest = false;
+  double distanceMultiplier = 1;
+  Duration? nextDuration;
 
   @override
   String get engineId => 'recording-snap';
@@ -569,12 +818,14 @@ class _RecordingSnappedRoutingEngine implements RoutingEngine {
     }
 
     final distance = calculateRouteDistanceMeters(geometry);
+    final duration = nextDuration ?? Duration(seconds: distance.round());
+    nextDuration = null;
     return RoutePlan(
       geometry: List<GeoPoint>.unmodifiable(geometry),
-      distanceMeters: distance,
+      distanceMeters: distance * distanceMultiplier,
       ascentMeters: 0,
       descentMeters: 0,
-      estimatedDuration: Duration(seconds: distance.round()),
+      estimatedDuration: duration,
       profile: request.profile,
       isSnapped: true,
       routingSource: engineId,

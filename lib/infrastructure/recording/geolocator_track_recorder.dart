@@ -190,13 +190,18 @@ class GeolocatorTrackRecorder implements TrackRecorder {
     try {
       await _startPositionStream(session);
     } on Object {
-      if (_isCurrent(session)) {
-        ++_session;
-        _captureElapsed();
-        await _cancelStreams();
-        _status = TrackRecorderStatus.paused;
-        _emit();
+      // A newer rebind/stop owns the native session; its state and fixes must
+      // not be replaced by an obsolete resume failure.
+      if (!_isCurrent(session)) return;
+      final rollback = ++_session;
+      _captureElapsed();
+      _status = TrackRecorderStatus.paused;
+      _segmentAnchor = null;
+      await _cancelStreams();
+      if (!_isCurrent(rollback) || _status != TrackRecorderStatus.paused) {
+        return;
       }
+      _emit();
       rethrow;
     }
   }
