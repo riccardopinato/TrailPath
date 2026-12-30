@@ -1128,23 +1128,26 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
     _saveTicket = ticket;
     final planner = ticket.snapshot;
     final strings = AppLocalizations.of(context);
-    final nameController = TextEditingController(
-      text: planner.importedName?.trim().isNotEmpty == true
-          ? planner.importedName!.trim()
-          : '${strings.route} ${DateTime.now().day}/${DateTime.now().month}',
-    );
+    final initialName = planner.importedName?.trim().isNotEmpty == true
+        ? planner.importedName!.trim()
+        : '${strings.route} ${DateTime.now().day}/${DateTime.now().month}';
+    var draftName = initialName;
 
     try {
       final name = await showDialog<String>(
         context: context,
         builder: (context) => AlertDialog(
           title: Text(strings.saveRoute),
-          content: TextField(
-            controller: nameController,
+          // TextFormField owns its controller until the exiting dialog is
+          // disposed; the showDialog future may resolve before that animation.
+          content: TextFormField(
+            initialValue: initialName,
             autofocus: true,
             maxLength: 80,
             decoration: InputDecoration(labelText: strings.routeName),
-            onSubmitted: (value) => Navigator.of(context).pop(value.trim()),
+            onChanged: (value) => draftName = value,
+            onFieldSubmitted: (value) =>
+                Navigator.of(context).pop(value.trim()),
           ),
           actions: [
             TextButton(
@@ -1152,8 +1155,7 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
               child: Text(strings.cancel),
             ),
             FilledButton(
-              onPressed: () =>
-                  Navigator.of(context).pop(nameController.text.trim()),
+              onPressed: () => Navigator.of(context).pop(draftName.trim()),
               child: Text(strings.save),
             ),
           ],
@@ -1184,7 +1186,6 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
         _saveTicket = null;
         _saveGate = null;
       }
-      nameController.dispose();
     }
   }
 

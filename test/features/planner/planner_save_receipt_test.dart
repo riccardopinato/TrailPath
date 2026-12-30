@@ -28,6 +28,7 @@ const _second = GpxDocument(
 class _SaveDatabase implements AppDatabase {
   final receipts = <Completer<String>>[];
   final geometries = <List<GeoPoint>>[];
+  final names = <String>[];
 
   @override
   Future<String> savePlannedRoute({
@@ -40,6 +41,7 @@ class _SaveDatabase implements AppDatabase {
     required double descentMeters,
     required Duration estimatedDuration,
   }) {
+    names.add(name);
     geometries.add(List<GeoPoint>.of(geometryData));
     final receipt = Completer<String>();
     receipts.add(receipt);
@@ -86,10 +88,13 @@ void main() {
     matching: find.byWidgetPredicate((widget) => widget is FilledButton),
   );
 
-  Future<void> beginSave(WidgetTester tester) async {
+  Future<void> beginSave(WidgetTester tester, {String? editedName}) async {
     await tester.ensureVisible(saveButton());
     await tester.tap(saveButton());
     await tester.pumpAndSettle();
+    if (editedName != null) {
+      await tester.enterText(find.byType(TextFormField), editedName);
+    }
     await tester.tap(find.widgetWithText(FilledButton, strings.save));
     await tester.pumpAndSettle();
   }
@@ -103,8 +108,9 @@ void main() {
     final container = await mount(tester, database, visible);
     final controller = container.read(routePlannerProvider.notifier);
 
-    await beginSave(tester);
+    await beginSave(tester, editedName: '  Edited first trail  ');
     expect(database.receipts, hasLength(1));
+    expect(database.names.single, 'Edited first trail');
     expect(database.geometries.single, orderedEquals(_first.points));
     expect(tester.widget<FilledButton>(saveButton()).onPressed, isNull);
 
@@ -155,8 +161,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(database.receipts, isEmpty);
     expect(tester.widget<FilledButton>(saveButton()).onPressed, isNotNull);
+    expect(tester.takeException(), isNull);
 
     await beginSave(tester);
+    expect(database.names.single, _first.name);
     visible.value = false;
     await tester.pumpAndSettle();
     database.receipts.single.completeError(StateError('disk failure'));
