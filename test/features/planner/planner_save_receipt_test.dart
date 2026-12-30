@@ -70,7 +70,7 @@ void main() {
           home: Scaffold(
             body: ValueListenableBuilder<bool>(
               valueListenable: visible,
-              builder: (_, shown, __) =>
+              builder: (_, shown, _) =>
                   shown ? const PlannerScreen() : const SizedBox.shrink(),
             ),
           ),
