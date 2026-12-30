@@ -183,20 +183,23 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
         (!currentRecording.isActive && !currentRecording.hasPendingSave)) {
       return;
     }
-    final controller = TextEditingController(
-      text: currentRecording.pendingName ?? defaultName,
-    );
+    final initialName = currentRecording.pendingName ?? defaultName;
+    var draftName = initialName;
 
     final name = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(strings.finish),
-        content: TextField(
-          controller: controller,
+        // The dialog owns its text controller until the reverse animation
+        // is disposed; showDialog may resolve before that animation ends.
+        content: TextFormField(
+          initialValue: initialName,
           autofocus: true,
           maxLength: 100,
           decoration: InputDecoration(labelText: strings.activityName),
-          onSubmitted: (value) => Navigator.of(context).pop(value.trim()),
+          onChanged: (value) => draftName = value,
+          onFieldSubmitted: (value) =>
+              Navigator.of(context).pop(value.trim()),
         ),
         actions: [
           TextButton(
@@ -204,14 +207,12 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
             child: Text(strings.cancel),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(context).pop(controller.text.trim()),
+            onPressed: () => Navigator.of(context).pop(draftName.trim()),
             child: Text(strings.save),
           ),
         ],
       ),
     );
-    controller.dispose();
-
     if (!mounted || name == null) {
       return;
     }
