@@ -32,11 +32,20 @@ void main() {
   test('persistence enriches only exact unique finite altitude matches', () {
     final time = DateTime.utc(2026, 12, 1, 10);
     final geometry = [
-      GeoPoint(latitude: 45, longitude: 11, elevationMeters: 80, timestamp: time),
+      GeoPoint(
+        latitude: 45,
+        longitude: 11,
+        elevationMeters: 80,
+        timestamp: time,
+      ),
       GeoPoint(latitude: 45.01, longitude: 11, timestamp: time),
       GeoPoint(latitude: 45.02, longitude: 11, timestamp: time),
       GeoPoint(latitude: 45.03, longitude: 11, timestamp: time),
-      GeoPoint(latitude: 45.03, longitude: 11, timestamp: time.add(const Duration(seconds: 1))),
+      GeoPoint(
+        latitude: 45.03,
+        longitude: 11,
+        timestamp: time.add(const Duration(seconds: 1)),
+      ),
       GeoPoint(latitude: 45.04, longitude: 11, timestamp: time),
       GeoPoint(latitude: 45.05, longitude: 11, timestamp: time),
     ];
@@ -61,7 +70,13 @@ void main() {
     final persisted = routeGeometryWithSampledElevation(geometry, profile);
     expect(persisted, hasLength(geometry.length));
     expect(persisted.map((point) => point.elevationMeters), [
-      80, -12, null, null, null, null, null,
+      80,
+      -12,
+      null,
+      null,
+      null,
+      null,
+      null,
     ]);
     for (var index = 0; index < geometry.length; index++) {
       expect(persisted[index].latitude, geometry[index].latitude);
@@ -78,7 +93,10 @@ void main() {
       GeoPoint(latitude: 45.01, longitude: 11),
     ];
     expect(
-      routeGeometryWithSampledElevation(geometry, const ElevationProfile.unavailable()),
+      routeGeometryWithSampledElevation(
+        geometry,
+        const ElevationProfile.unavailable(),
+      ),
       orderedEquals(geometry),
     );
   });

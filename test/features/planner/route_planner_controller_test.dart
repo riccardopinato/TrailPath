@@ -230,37 +230,48 @@ void main() {
     expect(exported.points[1].elevationMeters, 130);
   });
 
-  test('GPX export retains full geometry after bounded terrain resampling', () async {
-    final container = containerWith(
-      const StraightLineRoutingEngine(),
-      elevationEngine: const _SampledElevationEngine(),
-    );
-    addTearDown(container.dispose);
-    final controller = container.read(routePlannerProvider.notifier);
-    final geometry = List<GeoPoint>.generate(121, (index) => GeoPoint(
-      latitude: 45 + index * 0.0001,
-      longitude: 11 + (index.isEven ? 0 : 0.001),
-      elevationMeters: index == 0 ? 80 : null,
-      timestamp: DateTime.utc(2026, 12, 1, 10, 0, index),
-    ));
-    controller.importGpx(GpxDocument(name: 'Switchback', points: geometry));
-    await _flushAsync();
-    final state = container.read(routePlannerProvider);
-    expect(state.elevationProfile.points, hasLength(100));
-    expect(state.distanceMeters, calculateRouteDistanceMeters(geometry));
-    final exported = controller.exportGpx('Switchback');
-    expect(exported.points, hasLength(121));
-    for (var index = 0; index < geometry.length; index++) {
-      expect(exported.points[index].latitude, geometry[index].latitude);
-      expect(exported.points[index].longitude, geometry[index].longitude);
-      expect(exported.points[index].timestamp, geometry[index].timestamp);
-    }
-    expect(exported.points.first.elevationMeters, 80);
-    expect(exported.points.where((point) => point.elevationMeters == null), isNotEmpty);
-    expect(state.geometry, orderedEquals(geometry));
-    expect(state.geometryForPersistence.map((p) => p.elevationMeters),
-        orderedEquals(exported.points.map((p) => p.elevationMeters)));
-  });
+  test(
+    'GPX export retains full geometry after bounded terrain resampling',
+    () async {
+      final container = containerWith(
+        const StraightLineRoutingEngine(),
+        elevationEngine: const _SampledElevationEngine(),
+      );
+      addTearDown(container.dispose);
+      final controller = container.read(routePlannerProvider.notifier);
+      final geometry = List<GeoPoint>.generate(
+        121,
+        (index) => GeoPoint(
+          latitude: 45 + index * 0.0001,
+          longitude: 11 + (index.isEven ? 0 : 0.001),
+          elevationMeters: index == 0 ? 80 : null,
+          timestamp: DateTime.utc(2026, 12, 1, 10, 0, index),
+        ),
+      );
+      controller.importGpx(GpxDocument(name: 'Switchback', points: geometry));
+      await _flushAsync();
+      final state = container.read(routePlannerProvider);
+      expect(state.elevationProfile.points, hasLength(100));
+      expect(state.distanceMeters, calculateRouteDistanceMeters(geometry));
+      final exported = controller.exportGpx('Switchback');
+      expect(exported.points, hasLength(121));
+      for (var index = 0; index < geometry.length; index++) {
+        expect(exported.points[index].latitude, geometry[index].latitude);
+        expect(exported.points[index].longitude, geometry[index].longitude);
+        expect(exported.points[index].timestamp, geometry[index].timestamp);
+      }
+      expect(exported.points.first.elevationMeters, 80);
+      expect(
+        exported.points.where((point) => point.elevationMeters == null),
+        isNotEmpty,
+      );
+      expect(state.geometry, orderedEquals(geometry));
+      expect(
+        state.geometryForPersistence.map((p) => p.elevationMeters),
+        orderedEquals(exported.points.map((p) => p.elevationMeters)),
+      );
+    },
+  );
 
   test('routing failure never leaves a fake straight-line route', () async {
     final container = containerWith(const _FailingRoutingEngine());
@@ -772,9 +783,10 @@ class _SampledElevationEngine implements ElevationEngine {
   @override
   Future<ElevationProfile> resolve(List<GeoPoint> points) async {
     return buildElevationProfile(
-      resampleRouteByDistance(points, maxPoints: 100)
-          .map((point) => point.copyWith(elevationMeters: 200))
-          .toList(),
+      resampleRouteByDistance(
+        points,
+        maxPoints: 100,
+      ).map((point) => point.copyWith(elevationMeters: 200)).toList(),
       source: engineId,
     );
   }

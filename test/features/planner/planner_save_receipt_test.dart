@@ -130,46 +130,49 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('save sends original geometry instead of sparse terrain profile', (
-    tester,
-  ) async {
-    final database = _SaveDatabase();
-    final visible = ValueNotifier(true);
-    addTearDown(visible.dispose);
-    final geometry = List<GeoPoint>.generate(
-      121,
-      (index) => GeoPoint(
-        latitude: 45 + index * 0.0001,
-        longitude: 11 + (index.isEven ? 0 : 0.001),
-        elevationMeters: index == 0 ? 80 : null,
-        timestamp: DateTime.utc(2026, 12, 1, 10, 0, index),
-      ),
-    );
-    final container = await mount(
-      tester, database, visible,
-      initial: GpxDocument(name: 'Full switchback', points: geometry),
-      elevationEngine: const _SparseTerrainEngine(),
-    );
-    final state = container.read(routePlannerProvider);
-    expect(state.elevationProfile.points, hasLength(2));
+  testWidgets(
+    'save sends original geometry instead of sparse terrain profile',
+    (tester) async {
+      final database = _SaveDatabase();
+      final visible = ValueNotifier(true);
+      addTearDown(visible.dispose);
+      final geometry = List<GeoPoint>.generate(
+        121,
+        (index) => GeoPoint(
+          latitude: 45 + index * 0.0001,
+          longitude: 11 + (index.isEven ? 0 : 0.001),
+          elevationMeters: index == 0 ? 80 : null,
+          timestamp: DateTime.utc(2026, 12, 1, 10, 0, index),
+        ),
+      );
+      final container = await mount(
+        tester,
+        database,
+        visible,
+        initial: GpxDocument(name: 'Full switchback', points: geometry),
+        elevationEngine: const _SparseTerrainEngine(),
+      );
+      final state = container.read(routePlannerProvider);
+      expect(state.elevationProfile.points, hasLength(2));
 
-    await beginSave(tester);
-    final saved = database.geometries.single;
-    expect(saved, hasLength(121));
-    for (var index = 0; index < geometry.length; index++) {
-      expect(saved[index].latitude, geometry[index].latitude);
-      expect(saved[index].longitude, geometry[index].longitude);
-      expect(saved[index].timestamp, geometry[index].timestamp);
-    }
-    expect(saved.first.elevationMeters, 80);
-    expect(saved[1].elevationMeters, isNull);
-    expect(saved.last.elevationMeters, 250);
-    visible.value = false;
-    await tester.pumpAndSettle();
-    database.receipts.single.complete('saved-full-switchback');
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-  });
+      await beginSave(tester);
+      final saved = database.geometries.single;
+      expect(saved, hasLength(121));
+      for (var index = 0; index < geometry.length; index++) {
+        expect(saved[index].latitude, geometry[index].latitude);
+        expect(saved[index].longitude, geometry[index].longitude);
+        expect(saved[index].timestamp, geometry[index].timestamp);
+      }
+      expect(saved.first.elevationMeters, 80);
+      expect(saved[1].elevationMeters, isNull);
+      expect(saved.last.elevationMeters, 250);
+      visible.value = false;
+      await tester.pumpAndSettle();
+      database.receipts.single.complete('saved-full-switchback');
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('a delayed receipt cannot erase a newer route draft', (
     tester,
