@@ -1171,9 +1171,7 @@ class _PlannerScreenState extends ConsumerState<PlannerScreen> {
           name: name.trim(),
           profile: snapshot.profile.name,
           waypointsData: snapshot.points,
-          geometryData: snapshot.elevationProfile.isAvailable
-              ? snapshot.elevationProfile.points
-              : snapshot.geometry,
+          geometryData: snapshot.geometryForPersistence,
           distanceMeters: snapshot.distanceMeters,
           ascentMeters: snapshot.ascentMeters,
           descentMeters: snapshot.descentMeters,
