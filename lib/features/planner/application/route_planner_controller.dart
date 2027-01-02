@@ -185,6 +185,11 @@ class RoutePlannerState {
 
   bool get hasElevation => elevationProfile.isAvailable;
 
+  /// Save and GPX export consume the same authoritative route snapshot,
+  /// never the separately sampled terrain chart geometry.
+  List<GeoPoint> get geometryForPersistence =>
+      routeGeometryWithSampledElevation(geometry, elevationProfile);
+
   double get ascentMeters => elevationProfile.ascentMeters;
 
   double get descentMeters => elevationProfile.descentMeters;
@@ -560,9 +565,7 @@ class RoutePlannerController extends Notifier<RoutePlannerState> {
   }
 
   GpxDocument exportGpx(String name) {
-    final sourcePoints = state.elevationProfile.isAvailable
-        ? state.elevationProfile.points
-        : state.geometry;
+    final sourcePoints = state.geometryForPersistence;
     if (sourcePoints.length < 2) {
       throw StateError('No route available for GPX export.');
     }

@@ -76,6 +76,65 @@ ElevationProfile buildElevationProfile(
   );
 }
 
+/// Keep authoritative route geometry intact when persisting or exporting.
+///
+/// A terrain profile may contain resampled/interpolated positions rather
+/// than original route vertices. Preserve all original points, timestamps
+/// and supplied elevations; enrich only a uniquely matched original point
+/// with one unambiguous finite elevation sample. Never infer elevation for
+/// unsampled points or repeated coordinates (e.g. loops/bridges).
+List<GeoPoint> routeGeometryWithSampledElevation(
+  List<GeoPoint> geometry,
+  ElevationProfile profile,
+) {
+  if (!profile.isAvailable ||
+      geometry.every((point) => point.elevationMeters != null)) {
+    return List<GeoPoint>.unmodifiable(geometry);
+  }
+
+  final elevations = <(double, double), double>{};
+  final ambiguous = <(double, double)>{};
+  for (final sample in profile.points) {
+    final key = (sample.latitude, sample.longitude);
+    final altitude = sample.elevationMeters;
+    if (!sample.latitude.isFinite ||
+        !sample.longitude.isFinite ||
+        altitude == null ||
+        !altitude.isFinite) {
+      // A malformed duplicate cannot establish an unambiguous match.
+      ambiguous.add(key);
+      continue;
+    }
+    final previous = elevations[key];
+    if (previous != null && previous != altitude) {
+      ambiguous.add(key);
+    } else {
+      elevations[key] = altitude;
+    }
+  }
+
+  final seen = <(double, double)>{};
+  for (final point in geometry) {
+    final key = (point.latitude, point.longitude);
+    if (elevations.containsKey(key) && !seen.add(key)) {
+      ambiguous.add(key);
+    }
+  }
+
+  return List<GeoPoint>.unmodifiable(
+    geometry.map((point) {
+      final key = (point.latitude, point.longitude);
+      final altitude = elevations[key];
+      if (point.elevationMeters != null ||
+          altitude == null ||
+          ambiguous.contains(key)) {
+        return point;
+      }
+      return point.copyWith(elevationMeters: altitude);
+    }),
+  );
+}
+
 /// Select the nearest measured sample by the chart's cumulative-distance
 /// coordinate, not by its index: GPX samples need not be evenly spaced.
 int? nearestElevationSampleIndex(ElevationProfile profile, double fraction) {
