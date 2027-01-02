@@ -29,6 +29,60 @@ void main() {
     expect(profile.samples[2].gradePercent, lessThan(0));
   });
 
+  test('persistence enriches only exact unique finite altitude matches', () {
+    final time = DateTime.utc(2026, 12, 1, 10);
+    final geometry = [
+      GeoPoint(latitude: 45, longitude: 11, elevationMeters: 80, timestamp: time),
+      GeoPoint(latitude: 45.01, longitude: 11, timestamp: time),
+      GeoPoint(latitude: 45.02, longitude: 11, timestamp: time),
+      GeoPoint(latitude: 45.03, longitude: 11, timestamp: time),
+      GeoPoint(latitude: 45.03, longitude: 11, timestamp: time.add(const Duration(seconds: 1))),
+      GeoPoint(latitude: 45.04, longitude: 11, timestamp: time),
+      GeoPoint(latitude: 45.05, longitude: 11, timestamp: time),
+    ];
+    const profile = ElevationProfile(
+      points: [
+        GeoPoint(latitude: 45, longitude: 11, elevationMeters: 900),
+        GeoPoint(latitude: 45.01, longitude: 11, elevationMeters: -12),
+        GeoPoint(latitude: 45.0100001, longitude: 11, elevationMeters: 125),
+        GeoPoint(latitude: 45.0200001, longitude: 11, elevationMeters: 150),
+        GeoPoint(latitude: 45.03, longitude: 11, elevationMeters: 200),
+        GeoPoint(latitude: 45.04, longitude: 11, elevationMeters: 250),
+        GeoPoint(latitude: 45.04, longitude: 11, elevationMeters: 251),
+        GeoPoint(latitude: 45.05, longitude: 11, elevationMeters: 300),
+        GeoPoint(latitude: 45.05, longitude: 11, elevationMeters: double.nan),
+      ],
+      samples: [],
+      ascentMeters: 0,
+      descentMeters: 0,
+      minElevationMeters: 0,
+      maxElevationMeters: 0,
+    );
+    final persisted = routeGeometryWithSampledElevation(geometry, profile);
+    expect(persisted, hasLength(geometry.length));
+    expect(persisted.map((point) => point.elevationMeters), [
+      80, -12, null, null, null, null, null,
+    ]);
+    for (var index = 0; index < geometry.length; index++) {
+      expect(persisted[index].latitude, geometry[index].latitude);
+      expect(persisted[index].longitude, geometry[index].longitude);
+      expect(persisted[index].timestamp, geometry[index].timestamp);
+    }
+    expect(geometry[1].elevationMeters, isNull);
+    expect(() => persisted.clear(), throwsUnsupportedError);
+  });
+
+  test('unavailable terrain keeps every original point unchanged', () {
+    const geometry = [
+      GeoPoint(latitude: 45, longitude: 11, elevationMeters: 0),
+      GeoPoint(latitude: 45.01, longitude: 11),
+    ];
+    expect(
+      routeGeometryWithSampledElevation(geometry, const ElevationProfile.unavailable()),
+      orderedEquals(geometry),
+    );
+  });
+
   test('chart selection uses real cumulative distance for uneven samples', () {
     final profile = buildElevationProfile(const [
       GeoPoint(latitude: 45, longitude: 11, elevationMeters: 100),
